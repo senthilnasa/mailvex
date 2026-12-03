@@ -58,6 +58,8 @@ type IngestRequest struct {
 	BodyText         string
 	BodyHTML         string
 	RawMIME          []byte
+	Headers          map[string]string
+	Attachments      []mime.Attachment
 	StreamName       string
 	Tags             []string
 	Metadata         map[string]string
@@ -301,7 +303,23 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		_ = eng.storage.Put(ctx, bodyKey, req.RawMIME)
 		msg.RawMIMERef = &bodyKey
 	} else if req.BodyHTML != "" || req.BodyText != "" {
-		constructedMIME := mime.BuildMessageWithCc(req.FromAddress, strings.Join(req.To, ", "), strings.Join(req.Cc, ", "), req.Subject, req.BodyText, req.BodyHTML)
+		replyTo := ""
+		if req.ReplyTo != nil {
+			replyTo = *req.ReplyTo
+		}
+		constructedMIME := mime.Build(mime.BuildOptions{
+			From:        req.FromAddress,
+			FromName:    req.FromName,
+			To:          strings.Join(req.To, ", "),
+			Cc:          strings.Join(req.Cc, ", "),
+			ReplyTo:     replyTo,
+			Subject:     req.Subject,
+			BodyText:    req.BodyText,
+			BodyHTML:    req.BodyHTML,
+			Headers:     req.Headers,
+			Attachments: req.Attachments,
+		})
+		msg.SizeBytes = len(constructedMIME)
 		rawKey := fmt.Sprintf("%s/%s/raw.eml", req.TenantID, msgID)
 		_ = eng.storage.Put(ctx, rawKey, constructedMIME)
 		msg.RawMIMERef = &rawKey

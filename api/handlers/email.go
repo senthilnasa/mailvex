@@ -10,12 +10,14 @@ import (
 	"io"
 	"net/http"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/senthilnasa/mailvex/api/middleware"
 	"github.com/senthilnasa/mailvex/core"
 	"github.com/senthilnasa/mailvex/core/domain"
+	"github.com/senthilnasa/mailvex/core/mime"
 	"github.com/senthilnasa/mailvex/core/template"
 )
 
@@ -92,6 +94,38 @@ func validateCustomHeaders(headers map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// decodeAttachments decodes the base64 attachments of a send request and enforces the 20 MB total.
+// On failure it writes the error response and returns false.
+func decodeAttachments(w http.ResponseWriter, items []AttachmentItem) ([]mime.Attachment, bool) {
+	var total int64
+	out := make([]mime.Attachment, 0, len(items))
+	for _, att := range items {
+		decoded, err := base64.StdEncoding.DecodeString(att.Content)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_attachment","message":"Attachment content must be valid base64"}}`))
+			return nil, false
+		}
+		if containsCRLF(att.Filename) || containsCRLF(att.ContentType) || (att.ContentID != nil && containsCRLF(*att.ContentID)) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"header_injection","message":"CRLF characters detected in attachment fields"}}`))
+			return nil, false
+		}
+		total += int64(len(decoded))
+		a := mime.Attachment{Filename: att.Filename, ContentType: att.ContentType, Content: decoded}
+		if att.ContentID != nil {
+			a.ContentID = *att.ContentID
+		}
+		out = append(out, a)
+	}
+	if total > 20*1024*1024 {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"attachment_limit_exceeded","message":"Total attachments size cannot exceed 20 MB"}}`))
+		return nil, false
+	}
+	return out, true
 }
 
 // SendEmailHandler handles POST /v1/email
@@ -198,18 +232,8 @@ func (a *API) SendEmailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 6. Attachments check (max 20 MB total)
-	var totalAttachmentBytes int64
-	for _, att := range req.Attachments {
-		decoded, err := base64.StdEncoding.DecodeString(att.Content)
-		if err != nil {
-			http.Error(w, `{"error":{"code":"invalid_attachment","message":"Attachment content must be valid base64"}}`, http.StatusBadRequest)
-			return
-		}
-		totalAttachmentBytes += int64(len(decoded))
-	}
-	if totalAttachmentBytes > 20*1024*1024 {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"code":"attachment_limit_exceeded","message":"Total attachments size cannot exceed 20 MB"}}`))
+	attachments, ok := decodeAttachments(w, req.Attachments)
+	if !ok {
 		return
 	}
 
@@ -304,6 +328,8 @@ func (a *API) SendEmailHandler(w http.ResponseWriter, r *http.Request) {
 		Subject:     subject,
 		BodyHTML:    htmlBody,
 		BodyText:    textBody,
+		Headers:     req.Headers,
+		Attachments: attachments,
 		StreamName:  stream,
 		Tags:        req.Tags,
 		Metadata:    req.Metadata,
@@ -419,6 +445,16 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateCustomHeaders(req.Headers); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"header_not_allowed","message":` + strconv.Quote(err.Error()) + `}}`))
+		return
+	}
+	attachments, ok := decodeAttachments(w, req.Attachments)
+	if !ok {
+		return
+	}
+
 	// Validate sender domain
 	parsedFrom, err := mail.ParseAddress(req.From)
 	if err != nil {
@@ -518,6 +554,8 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 			Subject:     subject,
 			BodyHTML:    htmlBody,
 			BodyText:    textBody,
+			Headers:     req.Headers,
+			Attachments: attachments,
 			StreamName:  stream,
 			Tags:        req.Tags,
 			Metadata:    mergedMeta,
