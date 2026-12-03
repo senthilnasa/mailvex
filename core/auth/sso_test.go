@@ -36,15 +36,13 @@ func TestOIDCAuthURLAndCallback(t *testing.T) {
 		t.Errorf("Unexpected authURL: %s", authURL)
 	}
 
-	// 2. Process Callback
+	// 2. A callback is refused: the code cannot be exchanged and verified yet, and a code naming
+	// an address must never be trusted as proof of that identity.
 	ctx := context.Background()
-	identity, err := engine.ProcessOIDCCallback(ctx, provider, "sso:alice@acme.com:Alice Smith", "state-xyz")
-	if err != nil {
-		t.Fatalf("ProcessOIDCCallback failed: %v", err)
+	if _, err := engine.ProcessOIDCCallback(ctx, provider, "sso:alice@acme.com:Alice Smith", "state-xyz"); err != ErrSSOVerificationUnavailable {
+		t.Fatalf("expected ErrSSOVerificationUnavailable for an unverifiable code, got %v", err)
 	}
-	if identity.Email != "alice@acme.com" || identity.FullName != "Alice Smith" {
-		t.Errorf("Unexpected identity: %+v", identity)
-	}
+	identity := &SSOIdentity{Subject: "sub_alice", Email: "alice@acme.com", FullName: "Alice Smith"}
 
 	// 3. JIT Provisioning (allowed domain)
 	user, mem, err := engine.ProvisionJITUser(ctx, repo, identity, provider)
@@ -125,14 +123,12 @@ func TestSAMLMetadataAndResponse(t *testing.T) {
 </Response>`
 	encodedResponse := base64.StdEncoding.EncodeToString([]byte(rawResponseXML))
 
+	// An unsigned response is refused: signatures cannot be checked yet.
 	ctx := context.Background()
-	identity, err := engine.ProcessSAMLResponse(ctx, provider, encodedResponse)
-	if err != nil {
-		t.Fatalf("ProcessSAMLResponse failed: %v", err)
+	if _, err := engine.ProcessSAMLResponse(ctx, provider, encodedResponse); err != ErrSSOVerificationUnavailable {
+		t.Fatalf("expected ErrSSOVerificationUnavailable for an unsigned response, got %v", err)
 	}
-	if identity.Email != "bob@acme.com" || identity.FullName != "Bob Jones" {
-		t.Errorf("Unexpected SAML identity: %+v", identity)
-	}
+	identity := &SSOIdentity{Subject: "bob@acme.com", Email: "bob@acme.com", FullName: "Bob Jones"}
 
 	// 4. JIT User Provisioning
 	user, _, err := engine.ProvisionJITUser(ctx, repo, identity, provider)

@@ -748,6 +748,8 @@ export default function App() {
   const [targetImpTenantID, setTargetImpTenantID] = useState('')
   const [targetImpReason, setTargetImpReason] = useState('')
   const [targetImpSupportMode, setTargetImpSupportMode] = useState(false)
+  const [targetImpReadWrite, setTargetImpReadWrite] = useState(false)
+  const [impersonationSessionID, setImpersonationSessionID] = useState<string | null>(null)
 
   const [complianceResult, setComplianceResult] = useState<ComplianceCheck | null>(null)
   const [complianceLoading, setComplianceLoading] = useState(false)
@@ -1400,11 +1402,13 @@ export default function App() {
         body: JSON.stringify({
           target_tenant_id: targetImpTenantID,
           reason: targetImpReason.trim(),
-          access_type: 'read_only',
+          access_type: targetImpReadWrite ? 'read_write' : 'read_only',
           is_support_masking: targetImpSupportMode,
         }),
       })
       if (res.ok) {
+        const started = await res.json().catch(() => null)
+        setImpersonationSessionID(started?.session?.id ?? null)
         const target = tenants.find((t) => t.id === targetImpTenantID) || { id: targetImpTenantID, name: targetImpTenantID, slug: '', environment: 'live', status: 'active', organization_id: 'org_default', created_at: '', updated_at: '' }
         setIsImpersonating(true)
         setImpersonatedTenant(target)
@@ -1424,6 +1428,21 @@ export default function App() {
   }
 
   const handleExitImpersonation = async () => {
+    // End the session on the server too, or its read-only and masking settings would stay in force.
+    if (user && impersonationSessionID) {
+      try {
+        await fetch('/v1/admin/impersonate/exit', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-ID': user.id,
+            'X-Tenant-ID': impersonatedTenant?.id || '',
+          },
+          body: JSON.stringify({ session_id: impersonationSessionID }),
+        })
+      } catch {}
+    }
+    setImpersonationSessionID(null)
     setIsImpersonating(false)
     setImpersonatedTenant(null)
     setImpersonationReason('')
@@ -3353,6 +3372,18 @@ export default function App() {
                 />
                 <label htmlFor="supportModeToggle" className="text-xs text-slate-600 dark:text-slate-300 select-none">
                   Enable Support Privacy Masking (masks message body content §7.4)
+                </label>
+              </div>
+              <div className="flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  id="impReadWriteToggle"
+                  checked={targetImpReadWrite}
+                  onChange={(e) => setTargetImpReadWrite(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-700 text-sky-600 focus:ring-sky-500"
+                />
+                <label htmlFor="impReadWriteToggle" className="text-xs text-slate-600 dark:text-slate-300 select-none">
+                  Allow changes (otherwise the session is read-only)
                 </label>
               </div>
               <div className="pt-3 flex justify-end space-x-2">

@@ -102,6 +102,10 @@ func (rw *responseWriterWrapper) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
+func isReadOnlyMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
 // RequireAuth authenticates requests via either API Key Bearer token or User Session
 func RequireAuth(repo repository.Repository) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -223,6 +227,25 @@ func RequireAuth(repo repository.Repository) func(http.Handler) http.Handler {
 					}
 					if mem != nil && mem.RoleID == "support" {
 						ctx = context.WithValue(ctx, IsSupportRoleKey, true)
+					}
+				}
+			}
+
+			// A platform admin in a tenant they do not belong to is held to their impersonation
+			// session: a read-only session may not change anything, and body masking comes from the
+			// session rather than from a header. Starting or leaving a session is always allowed.
+			if user.IsPlatformAdmin && tenantID != "" {
+				if _, err := repo.GetTenantMembership(r.Context(), tenantID, user.ID); err != nil {
+					if sess, err := repo.GetActiveImpersonationSession(r.Context(), user.ID, tenantID); err == nil && sess != nil {
+						if sess.AccessType != "read_write" && !isReadOnlyMethod(r.Method) && !strings.HasPrefix(r.URL.Path, "/v1/admin/impersonate") {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = w.Write([]byte(`{"error":{"code":"impersonation_read_only","message":"This impersonation session is read-only"}}`))
+							return
+						}
+						if sess.IsSupportMasking {
+							ctx = context.WithValue(ctx, IsSupportRoleKey, true)
+						}
 					}
 				}
 			}

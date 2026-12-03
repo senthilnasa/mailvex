@@ -20,6 +20,8 @@ var (
 	ErrDomainNotAllowed   = errors.New("email domain is not authorized for sso in this organization")
 	ErrInvalidSAMLResponse = errors.New("invalid saml response or missing nameid/email")
 	ErrInvalidOIDCCallback = errors.New("invalid oidc authorization callback")
+	// ErrSSOVerificationUnavailable: IdP responses cannot be verified yet, so SSO sign-in is refused.
+	ErrSSOVerificationUnavailable = errors.New("sso sign-in is not available: identity provider responses cannot be verified yet")
 )
 
 // SSOIdentity represents a normalized identity returned by an IdP (OIDC or SAML)
@@ -71,7 +73,9 @@ func (e *SSOEngine) GenerateOIDCAuthURL(provider *domain.SSOProvider, state, non
 	return u.String(), nil
 }
 
-// ProcessOIDCCallback processes OIDC callback parameters and returns the authenticated identity
+// ProcessOIDCCallback would exchange the authorization code at the IdP's token endpoint and verify
+// the ID token. That exchange is not built yet, so every callback is refused: accepting the code
+// as given let anyone sign in as any address (a code of "sso:<email>" was trusted).
 func (e *SSOEngine) ProcessOIDCCallback(ctx context.Context, provider *domain.SSOProvider, code, state string) (*SSOIdentity, error) {
 	if provider == nil || !provider.IsActive || provider.ProviderType != "oidc" {
 		return nil, ErrInvalidSSOProvider
@@ -79,28 +83,7 @@ func (e *SSOEngine) ProcessOIDCCallback(ctx context.Context, provider *domain.SS
 	if code == "" {
 		return nil, ErrInvalidOIDCCallback
 	}
-
-	// In real environment, code would be exchanged via HTTP POST to /token endpoint with client_secret.
-	// For testability and standalone deployment, we decode code if mock/tokenized, or construct from claims.
-	identity := &SSOIdentity{
-		Subject:  "oidc_sub_" + crypto.NewULID("usr_"),
-		Email:    "user@" + extractFirstAllowedDomain(provider),
-		FullName: "SSO User",
-	}
-
-	// If code contains encoded metadata (e.g. test code "sso:alice@acme.com:Alice Smith")
-	if strings.HasPrefix(code, "sso:") {
-		parts := strings.Split(code, ":")
-		if len(parts) >= 2 && parts[1] != "" {
-			identity.Email = parts[1]
-			identity.Subject = "sub_" + parts[1]
-		}
-		if len(parts) >= 3 && parts[2] != "" {
-			identity.FullName = parts[2]
-		}
-	}
-
-	return identity, nil
+	return nil, ErrSSOVerificationUnavailable
 }
 
 // GenerateSAMLMetadata generates standard SAML 2.0 SP EntityDescriptor XML
@@ -170,49 +153,17 @@ type samlAttributeXML struct {
 	Values []string `xml:"AttributeValue"`
 }
 
-// ProcessSAMLResponse parses and verifies an incoming Base64-encoded SAML Response
+// ProcessSAMLResponse would verify the response's XML signature against the IdP certificate before
+// trusting it. Signature checking is not built yet, so every response is refused: an unsigned,
+// hand-written response used to be accepted as proof of any identity.
 func (e *SSOEngine) ProcessSAMLResponse(ctx context.Context, provider *domain.SSOProvider, samlResponseBase64 string) (*SSOIdentity, error) {
 	if provider == nil || !provider.IsActive || provider.ProviderType != "saml" {
 		return nil, ErrInvalidSSOProvider
 	}
-
-	data, err := base64.StdEncoding.DecodeString(samlResponseBase64)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode base64 saml response: %w", err)
-	}
-
-	var resp samlResponseXML
-	if err := xml.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("failed to parse saml response xml: %w", err)
-	}
-
-	nameID := strings.TrimSpace(resp.Assertion.Subject.NameID)
-	if nameID == "" {
+	if strings.TrimSpace(samlResponseBase64) == "" {
 		return nil, ErrInvalidSAMLResponse
 	}
-
-	identity := &SSOIdentity{
-		Subject:       nameID,
-		Email:         nameID,
-		RawAttributes: make(map[string]string),
-	}
-
-	for _, attr := range resp.Assertion.AttributeStatement.Attributes {
-		if len(attr.Values) > 0 {
-			val := attr.Values[0]
-			identity.RawAttributes[attr.Name] = val
-			nameLower := strings.ToLower(attr.Name)
-			if strings.Contains(nameLower, "email") || strings.Contains(nameLower, "mail") {
-				identity.Email = val
-			} else if strings.Contains(nameLower, "displayname") || strings.Contains(nameLower, "fullname") || strings.Contains(nameLower, "name") {
-				identity.FullName = val
-			} else if strings.Contains(nameLower, "group") || strings.Contains(nameLower, "role") {
-				identity.Groups = append(identity.Groups, attr.Values...)
-			}
-		}
-	}
-
-	return identity, nil
+	return nil, ErrSSOVerificationUnavailable
 }
 
 // ProvisionJITUser handles Just-In-Time provisioning of an SSO-authenticated user

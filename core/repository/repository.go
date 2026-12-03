@@ -508,9 +508,23 @@ type persistedTenantKey struct {
 	PersistedEncryptedDEK string `json:"persisted_encrypted_dek"`
 }
 
+type persistedSSOProvider struct {
+	*domain.SSOProvider
+	PersistedClientSecretEnc string `json:"persisted_client_secret_enc,omitempty"`
+}
+
 type persistedSMTPCred struct {
 	*domain.SMTPCredential
 	PersistedPasswordHash string `json:"persisted_password_hash"`
+}
+
+// persistSSOProviders keeps each provider's encrypted client secret, which its JSON leaves out.
+func persistSSOProviders(in map[string]*domain.SSOProvider) map[string]*persistedSSOProvider {
+	out := make(map[string]*persistedSSOProvider, len(in))
+	for id, p := range in {
+		out[id] = &persistedSSOProvider{SSOProvider: p, PersistedClientSecretEnc: p.ClientSecretEnc}
+	}
+	return out
 }
 
 type RepositorySnapshot struct {
@@ -572,7 +586,7 @@ type RepositorySnapshot struct {
 	AlertIncidents        map[string]*domain.AlertIncident       `json:"alert_incidents,omitempty"`
 	NotificationChannels  map[string]*domain.NotificationChannel `json:"notification_channels,omitempty"`
 	AlertNotifications    []*domain.AlertNotification            `json:"alert_notifications,omitempty"`
-	SSOProviders          map[string]*domain.SSOProvider         `json:"sso_providers,omitempty"`
+	SSOProviders          map[string]*persistedSSOProvider       `json:"sso_providers,omitempty"`
 	ImpersonationSessions []*domain.ImpersonationSession         `json:"impersonation_sessions,omitempty"`
 	ComplianceChecks      []*domain.ComplianceCheck              `json:"compliance_checks,omitempty"`
 }
@@ -751,7 +765,7 @@ func (m *MemoryRepository) snapshotLocked() *RepositorySnapshot {
 		AlertIncidents:        m.alertIncidents,
 		NotificationChannels:  m.notificationChannels,
 		AlertNotifications:    m.alertNotifications,
-		SSOProviders:          m.ssoProviders,
+		SSOProviders:          persistSSOProviders(m.ssoProviders),
 		ImpersonationSessions: m.impersonationSessions,
 		ComplianceChecks:      m.complianceChecks,
 	}
@@ -907,7 +921,16 @@ func (m *MemoryRepository) loadStateLocked() error {
 	if snap.AlertIncidents != nil { m.alertIncidents = snap.AlertIncidents }
 	if snap.NotificationChannels != nil { m.notificationChannels = snap.NotificationChannels }
 	if snap.AlertNotifications != nil { m.alertNotifications = snap.AlertNotifications }
-	if snap.SSOProviders != nil { m.ssoProviders = snap.SSOProviders }
+	if snap.SSOProviders != nil {
+		m.ssoProviders = make(map[string]*domain.SSOProvider, len(snap.SSOProviders))
+		for id, v := range snap.SSOProviders {
+			if v == nil || v.SSOProvider == nil {
+				continue
+			}
+			v.SSOProvider.ClientSecretEnc = v.PersistedClientSecretEnc
+			m.ssoProviders[id] = v.SSOProvider
+		}
+	}
 	if snap.ImpersonationSessions != nil { m.impersonationSessions = snap.ImpersonationSessions }
 	if snap.ComplianceChecks != nil { m.complianceChecks = snap.ComplianceChecks }
 
@@ -1336,6 +1359,7 @@ func (m *MemoryRepository) GetRolePermissions(ctx context.Context, roleID string
 func (m *MemoryRepository) AssignPermissionToRole(ctx context.Context, roleID, permissionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	if _, ok := m.roles[roleID]; !ok {
 		return fmt.Errorf("role %s does not exist", roleID)
@@ -1678,6 +1702,7 @@ func (m *MemoryRepository) GetStream(ctx context.Context, tenantID, streamID str
 func (m *MemoryRepository) AddDomainDelegation(ctx context.Context, delegation *domain.DomainDelegation) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	m.delegations = append(m.delegations, delegation)
 	return nil
@@ -1804,6 +1829,7 @@ func (m *MemoryRepository) ListDevelopmentMessages(ctx context.Context, tenantID
 func (m *MemoryRepository) CreateSMTPCredential(ctx context.Context, cred *domain.SMTPCredential) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	if _, exists := m.smtpCreds[cred.Username]; exists {
 		return ErrAlreadyExists
@@ -1841,6 +1867,7 @@ func (m *MemoryRepository) ListSMTPCredentials(ctx context.Context, tenantID str
 func (m *MemoryRepository) CreateDevice(ctx context.Context, dev *domain.Device) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	m.devices[dev.TenantID] = append(m.devices[dev.TenantID], dev)
 	return nil
@@ -1875,6 +1902,7 @@ func (m *MemoryRepository) ListDevices(ctx context.Context, tenantID string) ([]
 func (m *MemoryRepository) AddTrustedNetwork(ctx context.Context, net *domain.TrustedNetwork) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	m.trustedNets[net.TenantID] = append(m.trustedNets[net.TenantID], net)
 	return nil
@@ -1979,6 +2007,7 @@ func (m *MemoryRepository) RevokeAPIKey(ctx context.Context, tenantID, id string
 func (m *MemoryRepository) CreateTemplate(ctx context.Context, t *domain.Template, v *domain.TemplateVersion) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	m.templates[t.ID] = t
 	m.templateVersions[t.ID] = append(m.templateVersions[t.ID], v)
@@ -2076,6 +2105,7 @@ func (m *MemoryRepository) GetIdempotencyRecord(ctx context.Context, tenantID, k
 func (m *MemoryRepository) SetIdempotencyRecord(ctx context.Context, rec *domain.IdempotencyRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.markDirtyLocked() // persisted by the background sync
 
 	m.idempotency[rec.ID] = rec
 	return nil
@@ -2259,6 +2289,7 @@ func (m *MemoryRepository) ListMessagesPaginated(ctx context.Context, tenantID s
 func (r *MemoryRepository) AddSuppression(ctx context.Context, supp *domain.Suppression) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.suppressions[supp.ID] = supp
 	return nil
 }
@@ -2337,6 +2368,7 @@ func (r *MemoryRepository) ListSuppressions(ctx context.Context, tenantID string
 func (r *MemoryRepository) DeleteSuppression(ctx context.Context, tenantID, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	s, exists := r.suppressions[id]
 	if !exists || s.TenantID != tenantID {
@@ -2350,6 +2382,7 @@ func (r *MemoryRepository) DeleteSuppression(ctx context.Context, tenantID, id s
 func (r *MemoryRepository) CreateIPPool(ctx context.Context, pool *domain.IPPool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.ipPools[pool.ID] = pool
 	return nil
 }
@@ -2381,6 +2414,7 @@ func (r *MemoryRepository) GetIPPool(ctx context.Context, poolID string) (*domai
 func (r *MemoryRepository) AddIPAddress(ctx context.Context, ip *domain.IPAddress) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.ipAddresses[ip.ID] = ip
 	return nil
 }
@@ -2415,6 +2449,7 @@ func (r *MemoryRepository) ListIPAddressesByNode(ctx context.Context, nodeID str
 func (r *MemoryRepository) CreateRelay(ctx context.Context, relay *domain.Relay) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.relays[relay.ID] = relay
 	return nil
 }
@@ -2453,6 +2488,7 @@ func (r *MemoryRepository) ListBounceRules(ctx context.Context) ([]*domain.Bounc
 func (r *MemoryRepository) SaveBounceRule(ctx context.Context, rule *domain.BounceRule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.bounceRules = append(r.bounceRules, rule)
 	return nil
 }
@@ -2466,6 +2502,7 @@ func (r *MemoryRepository) ListProviderMXRules(ctx context.Context) ([]*domain.P
 func (r *MemoryRepository) SaveProviderMXRule(ctx context.Context, rule *domain.ProviderMXRule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.providerMXRules = append(r.providerMXRules, rule)
 	return nil
 }
@@ -2473,6 +2510,7 @@ func (r *MemoryRepository) SaveProviderMXRule(ctx context.Context, rule *domain.
 func (r *MemoryRepository) RecordDeadLetter(ctx context.Context, dlq *domain.DeadLetterMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.deadLetters = append(r.deadLetters, dlq)
 	return nil
 }
@@ -2500,6 +2538,7 @@ func (r *MemoryRepository) ListDeadLetterMessages(ctx context.Context, tenantID 
 func (r *MemoryRepository) UpdateRecipientDelivery(ctx context.Context, recipientID string, status string, attempts int, lastSMTPCode, lastResponse *string, deliveredAt, bouncedAt *time.Time, nextAttemptAt *time.Time, suppressedReason *string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	for _, rcpts := range r.recipients {
 		for _, rcpt := range rcpts {
@@ -2534,6 +2573,7 @@ func (r *MemoryRepository) UpdateRecipientDelivery(ctx context.Context, recipien
 func (r *MemoryRepository) RecordDeliveryAttempt(ctx context.Context, attempt *domain.DeliveryAttempt) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.deliveryAttempts = append(r.deliveryAttempts, attempt)
 	return nil
 }
@@ -2555,6 +2595,7 @@ func (r *MemoryRepository) GetRecipient(ctx context.Context, recipientID string)
 func (r *MemoryRepository) AddMessageEvent(ctx context.Context, evt *domain.MessageEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.events[evt.MessageID] = append(r.events[evt.MessageID], evt)
 	return nil
 }
@@ -2564,6 +2605,7 @@ func (r *MemoryRepository) AddMessageEvent(ctx context.Context, evt *domain.Mess
 func (r *MemoryRepository) SaveFBLReport(ctx context.Context, report *domain.FBLReport) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.fblReports = append(r.fblReports, report)
 	return nil
 }
@@ -2591,6 +2633,7 @@ func (r *MemoryRepository) ListFBLReports(ctx context.Context, tenantID string, 
 func (r *MemoryRepository) SaveUnmatchedBounce(ctx context.Context, bounce *domain.UnmatchedBounce) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.unmatchedBounces = append(r.unmatchedBounces, bounce)
 	return nil
 }
@@ -2615,6 +2658,7 @@ func (r *MemoryRepository) ListUnmatchedBounces(ctx context.Context, limit int) 
 func (r *MemoryRepository) SaveAbuseReport(ctx context.Context, report *domain.AbuseReport) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.abuseReports[report.ID] = report
 	return nil
 }
@@ -2656,6 +2700,7 @@ func (r *MemoryRepository) GetAbuseReport(ctx context.Context, id string) (*doma
 func (r *MemoryRepository) UpdateAbuseReportStatus(ctx context.Context, id, status string, notes *string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	rep, ok := r.abuseReports[id]
 	if !ok {
@@ -2675,6 +2720,7 @@ func (r *MemoryRepository) UpdateAbuseReportStatus(ctx context.Context, id, stat
 func (r *MemoryRepository) SaveIPReputationSnapshot(ctx context.Context, snap *domain.IPReputationSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.ipReputations = append(r.ipReputations, snap)
 	return nil
 }
@@ -2702,6 +2748,7 @@ func (r *MemoryRepository) ListIPReputationSnapshots(ctx context.Context, ipID s
 func (r *MemoryRepository) SavePostmasterSnapshot(ctx context.Context, snap *domain.PostmasterSnapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.postmasterSnaps = append(r.postmasterSnaps, snap)
 	return nil
 }
@@ -2755,6 +2802,7 @@ func (r *MemoryRepository) GetRecipientByTokenOrID(ctx context.Context, tokenOrI
 func (r *MemoryRepository) RecordAnalyticsEvent(ctx context.Context, tenantID, eventType string, streamID, domainID *string, provider, campaignTag string, latencySec float64, occurredAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if provider == "" {
 		provider = "other"
@@ -3052,6 +3100,7 @@ func (r *MemoryRepository) QueryLatencyHistogram(ctx context.Context, tenantID s
 func (r *MemoryRepository) CreateAnalyticsExport(ctx context.Context, export *domain.AnalyticsExport) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 	r.analyticsExports[export.ID] = export
 	return nil
 }
@@ -3095,6 +3144,7 @@ func (r *MemoryRepository) ListAnalyticsExports(ctx context.Context, tenantID st
 func (r *MemoryRepository) UpdateAnalyticsExport(ctx context.Context, tenantID, exportID, status string, fileURL *string, fileData []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	exp, ok := r.analyticsExports[exportID]
 	if !ok || exp.TenantID != tenantID {
@@ -3198,6 +3248,7 @@ func (r *MemoryRepository) DeleteWebhookEndpoint(ctx context.Context, tenantID, 
 func (r *MemoryRepository) RotateWebhookSecret(ctx context.Context, tenantID, id, newSecret string, prevExpiresAt time.Time) (*domain.WebhookEndpoint, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	ep, ok := r.webhookEndpoints[id]
 	if !ok || ep.TenantID != tenantID {
@@ -3215,6 +3266,7 @@ func (r *MemoryRepository) RotateWebhookSecret(ctx context.Context, tenantID, id
 func (r *MemoryRepository) RecordWebhookDelivery(ctx context.Context, delivery *domain.WebhookDelivery) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	r.webhookDeliveries = append(r.webhookDeliveries, delivery)
 
@@ -3295,6 +3347,7 @@ func (r *MemoryRepository) GetActiveWebhookEndpointsForEvent(ctx context.Context
 func (r *MemoryRepository) ImportSuppressions(ctx context.Context, tenantID, filename string, entries []*domain.Suppression) (*domain.SuppressionImport, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	totalRows := len(entries)
 	importedRows := 0
@@ -3375,6 +3428,7 @@ func (r *MemoryRepository) ExportSuppressions(ctx context.Context, tenantID stri
 func (r *MemoryRepository) CreatePrivacyRequest(ctx context.Context, req *domain.PrivacyRequest) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if req.ID == "" {
 		req.ID = crypto.NewULID(crypto.PrefixPrivacyRequest)
@@ -3413,6 +3467,7 @@ func (r *MemoryRepository) ListPrivacyRequests(ctx context.Context, tenantID str
 func (r *MemoryRepository) ExecutePrivacyErasure(ctx context.Context, tenantID, email string) (*domain.PrivacyRequest, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	normEmail := strings.TrimSpace(strings.ToLower(email))
 	now := time.Now().UTC()
@@ -3527,6 +3582,7 @@ func (r *MemoryRepository) ExecutePrivacyExport(ctx context.Context, tenantID, e
 func (r *MemoryRepository) GetRetentionPolicy(ctx context.Context, tenantID string) (*domain.RetentionPolicy, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	pol, ok := r.retentionPolicies[tenantID]
 	if !ok {
@@ -3547,6 +3603,7 @@ func (r *MemoryRepository) GetRetentionPolicy(ctx context.Context, tenantID stri
 func (r *MemoryRepository) UpdateRetentionPolicy(ctx context.Context, policy *domain.RetentionPolicy) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if policy.TenantID == "" {
 		return errors.New("tenant_id is required")
@@ -3566,6 +3623,7 @@ func (r *MemoryRepository) UpdateRetentionPolicy(ctx context.Context, policy *do
 func (r *MemoryRepository) ExecuteRetentionPurge(ctx context.Context, tenantID string) (*domain.RetentionPurgeSummary, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	pol, ok := r.retentionPolicies[tenantID]
 	if !ok {
@@ -3647,6 +3705,7 @@ func (r *MemoryRepository) ExecuteRetentionPurge(ctx context.Context, tenantID s
 func (r *MemoryRepository) SaveTrackingLink(ctx context.Context, link *domain.TrackingLink) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if link.ID == "" {
 		link.ID = crypto.NewULID(crypto.PrefixTrackingLink)
@@ -3674,6 +3733,7 @@ func (r *MemoryRepository) GetTrackingLink(ctx context.Context, tenantID, linkID
 func (r *MemoryRepository) RecordTrackingEvent(ctx context.Context, evt *domain.TrackingEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if evt.ID == "" {
 		evt.ID = crypto.NewULID(crypto.PrefixTrackingEvent)
@@ -3706,6 +3766,7 @@ func (r *MemoryRepository) ListTrackingEvents(ctx context.Context, tenantID, mes
 func (r *MemoryRepository) CreateInboundRoute(ctx context.Context, route *domain.InboundRoute) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if route.ID == "" {
 		route.ID = crypto.NewULID(crypto.PrefixInboundRoute)
@@ -3750,6 +3811,7 @@ func (r *MemoryRepository) ListInboundRoutes(ctx context.Context, tenantID strin
 func (r *MemoryRepository) UpdateInboundRoute(ctx context.Context, route *domain.InboundRoute) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	existing, ok := r.inboundRoutes[route.ID]
 	if !ok || existing.TenantID != route.TenantID {
@@ -3763,6 +3825,7 @@ func (r *MemoryRepository) UpdateInboundRoute(ctx context.Context, route *domain
 func (r *MemoryRepository) DeleteInboundRoute(ctx context.Context, tenantID, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	existing, ok := r.inboundRoutes[id]
 	if !ok || existing.TenantID != tenantID {
@@ -3820,6 +3883,7 @@ func (r *MemoryRepository) MatchInboundRoute(ctx context.Context, tenantID, toAd
 func (r *MemoryRepository) SaveInboundMessage(ctx context.Context, msg *domain.InboundMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if msg.ID == "" {
 		msg.ID = crypto.NewULID(crypto.PrefixInboundMessage)
@@ -3901,6 +3965,7 @@ func (r *MemoryRepository) GetDNSBLProvider(ctx context.Context, id string) (*do
 func (r *MemoryRepository) SaveDNSBLProvider(ctx context.Context, provider *domain.DNSBLProvider) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if provider.ID == "" {
 		provider.ID = crypto.NewULID(crypto.PrefixDNSBLProvider)
@@ -3917,6 +3982,7 @@ func (r *MemoryRepository) SaveDNSBLProvider(ctx context.Context, provider *doma
 func (r *MemoryRepository) RecordDNSBLResult(ctx context.Context, result *domain.DNSBLResult) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if result.ID == "" {
 		result.ID = crypto.NewULID(crypto.PrefixDNSBLResult)
@@ -3950,6 +4016,7 @@ func (r *MemoryRepository) ListDNSBLResults(ctx context.Context, ipAddressID str
 func (r *MemoryRepository) CreateWarmupPlan(ctx context.Context, plan *domain.WarmupPlan) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if plan.ID == "" {
 		plan.ID = crypto.NewULID(crypto.PrefixWarmupPlan)
@@ -4002,6 +4069,7 @@ func (r *MemoryRepository) GetIPWarmupState(ctx context.Context, ipAddressID str
 func (r *MemoryRepository) SaveIPWarmupState(ctx context.Context, state *domain.IPWarmupState) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if state.ID == "" {
 		state.ID = crypto.NewULID(crypto.PrefixIPWarmupState)
@@ -4032,6 +4100,7 @@ func (r *MemoryRepository) ListIPWarmupStates(ctx context.Context) ([]*domain.IP
 func (r *MemoryRepository) CreateAlertRule(ctx context.Context, rule *domain.AlertRule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if rule.ID == "" {
 		rule.ID = crypto.NewULID(crypto.PrefixAlertRule)
@@ -4078,6 +4147,7 @@ func (r *MemoryRepository) ListAlertRules(ctx context.Context, tenantID *string)
 func (r *MemoryRepository) UpdateAlertRule(ctx context.Context, rule *domain.AlertRule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	existing, exists := r.alertRules[rule.ID]
 	if !exists {
@@ -4094,6 +4164,7 @@ func (r *MemoryRepository) UpdateAlertRule(ctx context.Context, rule *domain.Ale
 func (r *MemoryRepository) DeleteAlertRule(ctx context.Context, tenantID *string, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	rule, exists := r.alertRules[id]
 	if !exists {
@@ -4109,6 +4180,7 @@ func (r *MemoryRepository) DeleteAlertRule(ctx context.Context, tenantID *string
 func (r *MemoryRepository) RecordAlertIncident(ctx context.Context, incident *domain.AlertIncident) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if incident.ID == "" {
 		incident.ID = crypto.NewULID(crypto.PrefixAlertIncident)
@@ -4160,6 +4232,7 @@ func (r *MemoryRepository) ListAlertIncidents(ctx context.Context, tenantID *str
 func (r *MemoryRepository) UpdateAlertIncidentStatus(ctx context.Context, tenantID *string, id, status string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	inc, exists := r.alertIncidents[id]
 	if !exists {
@@ -4181,6 +4254,7 @@ func (r *MemoryRepository) UpdateAlertIncidentStatus(ctx context.Context, tenant
 func (r *MemoryRepository) CreateNotificationChannel(ctx context.Context, channel *domain.NotificationChannel) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if channel.ID == "" {
 		channel.ID = crypto.NewULID(crypto.PrefixNotifChannel)
@@ -4227,6 +4301,7 @@ func (r *MemoryRepository) ListNotificationChannels(ctx context.Context, tenantI
 func (r *MemoryRepository) DeleteNotificationChannel(ctx context.Context, tenantID *string, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	ch, exists := r.notificationChannels[id]
 	if !exists {
@@ -4242,6 +4317,7 @@ func (r *MemoryRepository) DeleteNotificationChannel(ctx context.Context, tenant
 func (r *MemoryRepository) CreateAlertNotification(ctx context.Context, notif *domain.AlertNotification) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if notif.ID == "" {
 		notif.ID = crypto.NewULID(crypto.PrefixAlertNotif)
@@ -4279,6 +4355,7 @@ func (r *MemoryRepository) ListAlertNotifications(ctx context.Context, tenantID 
 func (r *MemoryRepository) MarkAlertNotificationRead(ctx context.Context, tenantID *string, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	for _, n := range r.alertNotifications {
 		if n.ID == id {
@@ -4379,6 +4456,7 @@ func (r *MemoryRepository) GetReputationOverview(ctx context.Context, tenantID s
 func (r *MemoryRepository) CreateSSOProvider(ctx context.Context, p *domain.SSOProvider) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if p.ID == "" {
 		p.ID = crypto.NewULID(crypto.PrefixSSOProvider)
@@ -4442,6 +4520,7 @@ func (r *MemoryRepository) ListSSOProviders(ctx context.Context, orgID string) (
 func (r *MemoryRepository) UpdateSSOProvider(ctx context.Context, p *domain.SSOProvider) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	existing, exists := r.ssoProviders[p.ID]
 	if !exists {
@@ -4456,6 +4535,7 @@ func (r *MemoryRepository) UpdateSSOProvider(ctx context.Context, p *domain.SSOP
 func (r *MemoryRepository) DeleteSSOProvider(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if _, exists := r.ssoProviders[id]; !exists {
 		return ErrNotFound
@@ -4467,6 +4547,7 @@ func (r *MemoryRepository) DeleteSSOProvider(ctx context.Context, id string) err
 func (r *MemoryRepository) CreateImpersonationSession(ctx context.Context, s *domain.ImpersonationSession) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if s.ID == "" {
 		s.ID = crypto.NewULID(crypto.PrefixImpersonationSession)
@@ -4494,6 +4575,7 @@ func (r *MemoryRepository) GetActiveImpersonationSession(ctx context.Context, ac
 func (r *MemoryRepository) EndImpersonationSession(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	now := time.Now().UTC()
 	for _, s := range r.impersonationSessions {
@@ -4530,6 +4612,7 @@ func (r *MemoryRepository) ListImpersonationSessions(ctx context.Context, actorI
 func (r *MemoryRepository) SaveComplianceCheck(ctx context.Context, c *domain.ComplianceCheck) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markDirtyLocked() // persisted by the background sync
 
 	if c.ID == "" {
 		c.ID = crypto.NewULID(crypto.PrefixComplianceCheck)

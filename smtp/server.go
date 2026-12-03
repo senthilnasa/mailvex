@@ -14,6 +14,8 @@ import (
 	"github.com/senthilnasa/mailvex/core"
 	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
+	"github.com/senthilnasa/mailvex/core/inbound"
+	mvxmime "github.com/senthilnasa/mailvex/core/mime"
 	"github.com/senthilnasa/mailvex/core/reports"
 	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/webhooks"
@@ -23,6 +25,7 @@ var (
 	ErrAuthFailed     = &gosmtp.SMTPError{Code: 535, EnhancedCode: gosmtp.EnhancedCode{5, 7, 8}, Message: "Authentication credentials invalid"}
 	ErrRelayingDenied = &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 7, 1}, Message: "Relaying denied: authentication required"}
 	ErrSenderDenied   = &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 7, 1}, Message: "Sender address not authorized for this credential"}
+	ErrNoInboundRoute = &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 1, 1}, Message: "Recipient address rejected: no mailbox here"}
 	ErrIPBlocked      = &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many authentication failures, IP temporarily blocked"}
 )
 
@@ -30,16 +33,22 @@ type Backend struct {
 	repo       repository.Repository
 	ingest     *core.IngestionEngine
 	reports    *reports.ReportProcessor
+	inbound    *inbound.InboundEngine
 	mu         sync.Mutex
 	authFails  map[string]int       // ip -> fail count
 	blockedIPs map[string]time.Time // ip -> unblock time
 }
 
 func NewBackend(repo repository.Repository, ingest *core.IngestionEngine) *Backend {
+	ib := inbound.NewInboundEngine(repo)
+	if ingest != nil {
+		ib.SetDelivery(ingest.Storage(), ingest, webhooks.NewDispatcher(repo, nil))
+	}
 	return &Backend{
 		repo:       repo,
 		ingest:     ingest,
 		reports:    newReportProcessor(repo),
+		inbound:    ib,
 		authFails:  make(map[string]int),
 		blockedIPs: make(map[string]time.Time),
 	}
@@ -50,6 +59,32 @@ func newReportProcessor(repo repository.Repository) *reports.ReportProcessor {
 	p := reports.NewReportProcessor(repo, nil, nil)
 	p.SetWebhookDispatcher(webhooks.NewDispatcher(repo, nil))
 	return p
+}
+
+// deliverInbound hands an incoming message to each recipient's inbound route.
+func (s *Session) deliverInbound(ctx context.Context, raw []byte) error {
+	subject := ""
+	if parsed, err := mvxmime.Parse(raw); err == nil {
+		subject = parsed.Subject
+	}
+	accepted := 0
+	for _, rcpt := range s.to {
+		_, rcptDomain, err := core.ParseCleanAddress(rcpt)
+		if err != nil {
+			continue
+		}
+		dom, err := s.backend.repo.GetDomainByName(ctx, rcptDomain)
+		if err != nil || dom == nil {
+			continue
+		}
+		if _, _, err := s.backend.inbound.ProcessInboundMessage(ctx, dom.TenantID, s.from, rcpt, subject, raw, "none", "none", "none", 0); err == nil {
+			accepted++
+		}
+	}
+	if accepted == 0 {
+		return ErrNoInboundRoute
+	}
+	return nil
 }
 
 func (b *Backend) SetReportProcessor(p *reports.ReportProcessor) {
@@ -224,6 +259,16 @@ func (s *Session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
 		return ErrRelayingDenied
 	}
 
+	// Mail for a hosted address needs an active inbound route; otherwise it is refused here, per
+	// recipient, rather than accepted and dropped.
+	if !isSpecial && dom != nil {
+		route, err := s.backend.repo.MatchInboundRoute(ctx, dom.TenantID, strings.ToLower(strings.TrimSpace(to)))
+		if err != nil || route == nil || !route.IsActive {
+			s.backend.inbound.Rejected(ctx, dom.TenantID, s.from, to, "no_route")
+			return ErrNoInboundRoute
+		}
+	}
+
 	// Allowed inbound destination on Mailvex
 	if dom != nil {
 		s.tenantID = dom.TenantID
@@ -241,8 +286,9 @@ func (s *Session) Data(r io.Reader) error {
 
 	ctx := context.Background()
 
-	// Route special report / admin recipients (§18.1)
-	if s.backend.reports != nil {
+	// Route special report / admin recipients (§18.1). Only for mail arriving from outside: a
+	// signed-in sender writing to someone's postmaster@ or abuse@ is sending mail, not a report.
+	if !s.authenticated && s.backend.reports != nil {
 		for _, rcpt := range s.to {
 			rcptLower := strings.ToLower(rcpt)
 			parts := strings.Split(rcptLower, "@")
@@ -264,6 +310,12 @@ func (s *Session) Data(r io.Reader) error {
 				}
 			}
 		}
+	}
+
+	// Mail from outside for a hosted address is inbound mail: it goes to the address's route, never
+	// out again as if the (unauthenticated, possibly forged) sender had sent it through Mailvex.
+	if !s.authenticated {
+		return s.deliverInbound(ctx, raw)
 	}
 
 	var credID *string

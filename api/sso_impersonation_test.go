@@ -39,7 +39,7 @@ func setupTestServerForSSO(t *testing.T) (*Server, repository.Repository, string
 }
 
 func TestSSOEndpoints(t *testing.T) {
-	srv, _, orgID, tenantID, userID := setupTestServerForSSO(t)
+	srv, repo, orgID, tenantID, userID := setupTestServerForSSO(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -132,9 +132,12 @@ func TestSSOEndpoints(t *testing.T) {
 	req, _ = http.NewRequest("POST", ts.URL+"/v1/auth/sso/oidc/callback", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	res, err = http.DefaultClient.Do(req)
-	if err != nil || res.StatusCode != http.StatusOK {
+	if err != nil || res.StatusCode != http.StatusNotImplemented {
 		b, _ := io.ReadAll(res.Body)
-		t.Fatalf("OIDC Callback failed: %d %s", res.StatusCode, string(b))
+		t.Fatalf("OIDC callback with an unverifiable code must be refused with 501, got %d %s", res.StatusCode, string(b))
+	}
+	if _, err := repo.GetUserByEmail(context.Background(), "sam@acme.com"); err == nil {
+		t.Fatalf("refused OIDC callback still created a user")
 	}
 
 	// 6. SAML ACS Endpoint
@@ -147,8 +150,11 @@ func TestSSOEndpoints(t *testing.T) {
 	req, _ = http.NewRequest("POST", ts.URL+"/v1/auth/sso/saml/acs", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	res, err = http.DefaultClient.Do(req)
-	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("SAML ACS failed: %v", err)
+	if err != nil || res.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("unsigned SAML response must be refused with 501, got %v %d", err, res.StatusCode)
+	}
+	if _, err := repo.GetUserByEmail(context.Background(), "dean@acme.com"); err == nil {
+		t.Fatalf("refused SAML response still created a user")
 	}
 }
 

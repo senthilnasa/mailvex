@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/senthilnasa/mailvex/api/middleware"
+	"github.com/senthilnasa/mailvex/core/auth"
 	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
 )
@@ -64,26 +66,46 @@ func (a *API) CreateSSOProviderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Enforcing SSO would turn off password sign-in while SSO sign-in itself is refused (identity
+	// provider responses are not verified yet): everyone in the organisation would be locked out.
+	if req.EnforceSSO {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"enforce_sso_unavailable","message":"enforce_sso cannot be turned on until SSO sign-in is available"}}`))
+		return
+	}
+
 	if req.DefaultRole == "" {
 		req.DefaultRole = "viewer"
 	}
 
+	// The client secret is kept, encrypted with its own key sealed by the master key; never returned.
+	var secretEnc string
+	if req.ClientSecret != "" {
+		enc, err := a.sealSSOSecret(req.ClientSecret)
+		if err != nil {
+			http.Error(w, `{"error":{"code":"secret_encryption_failed","message":"Could not store the client secret"}}`, http.StatusInternalServerError)
+			return
+		}
+		secretEnc = enc
+	}
+
 	provider := &domain.SSOProvider{
-		ID:             crypto.NewULID(crypto.PrefixSSOProvider),
-		OrgID:          req.OrgID,
-		TenantID:       req.TenantID,
-		Name:           req.Name,
-		ProviderType:   req.ProviderType,
-		IssuerURL:      req.IssuerURL,
-		ClientID:       req.ClientID,
-		IDPMetadataURL: req.IDPMetadataURL,
-		IDPMetadataXML: req.IDPMetadataXML,
-		SPEntityID:     req.SPEntityID,
-		SPACSURL:       req.SPACSURL,
-		AllowedDomains: req.AllowedDomains,
-		DefaultRole:    req.DefaultRole,
-		EnforceSSO:     req.EnforceSSO,
-		IsActive:       true,
+		ID:              crypto.NewULID(crypto.PrefixSSOProvider),
+		OrgID:           req.OrgID,
+		TenantID:        req.TenantID,
+		Name:            req.Name,
+		ProviderType:    req.ProviderType,
+		IssuerURL:       req.IssuerURL,
+		ClientID:        req.ClientID,
+		ClientSecretEnc: secretEnc,
+		IDPMetadataURL:  req.IDPMetadataURL,
+		IDPMetadataXML:  req.IDPMetadataXML,
+		SPEntityID:      req.SPEntityID,
+		SPACSURL:        req.SPACSURL,
+		AllowedDomains:  req.AllowedDomains,
+		DefaultRole:     req.DefaultRole,
+		EnforceSSO:      req.EnforceSSO,
+		IsActive:        true,
 	}
 
 	if err := a.repo.CreateSSOProvider(r.Context(), provider); err != nil {
@@ -95,6 +117,46 @@ func (a *API) CreateSSOProviderHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"data": provider,
 	})
+}
+
+// sealSSOSecret encrypts an IdP client secret under a fresh data key, itself sealed by the master
+// key. Stored as "<sealed data key>.<ciphertext>".
+func (a *API) sealSSOSecret(secret string) (string, error) {
+	if a.encryption == nil {
+		return "", errors.New("encryption is not configured")
+	}
+	dek, err := a.encryption.GenerateDEK()
+	if err != nil {
+		return "", err
+	}
+	sealedDEK, err := a.encryption.EncryptDEK(dek)
+	if err != nil {
+		return "", err
+	}
+	ct, err := crypto.EncryptSecret(dek, []byte(secret))
+	if err != nil {
+		return "", err
+	}
+	return sealedDEK + "." + ct, nil
+}
+
+// openSSOSecret reverses sealSSOSecret.
+func (a *API) openSSOSecret(stored string) (string, error) {
+	sealedDEK, ct, ok := strings.Cut(stored, ".")
+	if !ok || a.encryption == nil {
+		return "", errors.New("malformed or undecryptable client secret")
+	}
+	dek, err := a.encryption.DecryptDEK(sealedDEK)
+	if err != nil {
+		return "", err
+	}
+	plain, err := crypto.DecryptSecret(dek, ct)
+	return string(plain), err
+}
+
+func writeSSOUnavailable(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotImplemented)
+	_, _ = w.Write([]byte(`{"error":{"code":"sso_verification_unavailable","message":"SSO sign-in is not available yet: identity provider responses cannot be verified. Sign in with email and password."}}`))
 }
 
 // GetSSOProviderHandler fetches a single SSO provider configuration
@@ -176,6 +238,10 @@ func (a *API) PostSAMLACSHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity, err := a.ssoEngine.ProcessSAMLResponse(r.Context(), provider, req.SAMLResponse)
+	if errors.Is(err, auth.ErrSSOVerificationUnavailable) {
+		writeSSOUnavailable(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, `{"error":{"code":"saml_verification_failed","message":"`+err.Error()+`"}}`, http.StatusUnauthorized)
 		return
@@ -217,6 +283,10 @@ func (a *API) PostOIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity, err := a.ssoEngine.ProcessOIDCCallback(r.Context(), provider, req.Code, req.State)
+	if errors.Is(err, auth.ErrSSOVerificationUnavailable) {
+		writeSSOUnavailable(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, `{"error":{"code":"oidc_exchange_failed","message":"`+err.Error()+`"}}`, http.StatusUnauthorized)
 		return

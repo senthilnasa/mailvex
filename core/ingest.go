@@ -82,6 +82,11 @@ type IngestionEngine struct {
 	storage storage.Storage
 }
 
+// Storage is where the engine keeps message bodies.
+func (eng *IngestionEngine) Storage() storage.Storage {
+	return eng.storage
+}
+
 func NewIngestionEngine(repo repository.Repository, store storage.Storage) *IngestionEngine {
 	return &IngestionEngine{
 		repo:    repo,

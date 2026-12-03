@@ -2,6 +2,7 @@ package inbound_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/senthilnasa/mailvex/core/domain"
@@ -88,7 +89,13 @@ func TestInboundRouteMatchingAndProcessing(t *testing.T) {
 		t.Fatalf("expected error for unrouted domain, got match")
 	}
 
-	// 6. Test full ProcessInboundMessage
+	// 6. Test full ProcessInboundMessage: the webhook route posts the message to its target.
+	var postedTo string
+	var postedBody []byte
+	engine.SetPoster(func(_ context.Context, target string, body []byte) error {
+		postedTo, postedBody = target, body
+		return nil
+	})
 	rawMIME := []byte("From: sender@external.com\r\nTo: support@domain.com\r\nSubject: Need help\r\n\r\nHelp body")
 	msg, matchedRoute, err := engine.ProcessInboundMessage(
 		ctx,
@@ -111,6 +118,9 @@ func TestInboundRouteMatchingAndProcessing(t *testing.T) {
 	}
 	if msg.SizeBytes != len(rawMIME) {
 		t.Errorf("expected size %d, got %d", len(rawMIME), msg.SizeBytes)
+	}
+	if postedTo != targetWebhook || !strings.Contains(string(postedBody), `"inbound.received"`) || !strings.Contains(string(postedBody), "support@domain.com") {
+		t.Errorf("webhook route did not post the message to its target: %q %s", postedTo, postedBody)
 	}
 
 	// Check stored inbound messages

@@ -186,6 +186,9 @@ type Engine struct {
 	mu         sync.RWMutex
 	repo       repository.Repository
 	dispatcher *Dispatcher
+	// breachSince records when each rule's condition started to hold without a break, so a rule
+	// with duration_minutes fires only once the condition has lasted that long.
+	breachSince map[string]time.Time
 }
 
 func NewEngine(repo repository.Repository, dispatcher *Dispatcher) *Engine {
@@ -193,8 +196,9 @@ func NewEngine(repo repository.Repository, dispatcher *Dispatcher) *Engine {
 		dispatcher = NewDispatcher(nil)
 	}
 	return &Engine{
-		repo:       repo,
-		dispatcher: dispatcher,
+		repo:        repo,
+		dispatcher:  dispatcher,
+		breachSince: make(map[string]time.Time),
 	}
 }
 
@@ -238,6 +242,20 @@ func (e *Engine) EvaluateRule(ctx context.Context, rule *domain.AlertRule, metri
 	}
 
 	now := time.Now().UTC()
+
+	// duration_minutes: the condition must hold continuously for that long before firing.
+	if !triggered {
+		delete(e.breachSince, rule.ID)
+	} else if rule.DurationMinutes > 0 {
+		since, ok := e.breachSince[rule.ID]
+		if !ok {
+			since = now
+			e.breachSince[rule.ID] = now
+		}
+		if now.Sub(since) < time.Duration(rule.DurationMinutes)*time.Minute {
+			return activeIncident, nil
+		}
+	}
 
 	if triggered {
 		// If already firing, check cooldown

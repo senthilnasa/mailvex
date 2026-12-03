@@ -8,9 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/senthilnasa/mailvex/core"
 	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/repository"
+	"github.com/senthilnasa/mailvex/core/storage"
+	"github.com/senthilnasa/mailvex/core/webhooks"
 )
 
 var (
@@ -19,7 +22,11 @@ var (
 )
 
 type InboundEngine struct {
-	repo repository.Repository
+	repo     repository.Repository
+	store    storage.Storage
+	ingest   *core.IngestionEngine
+	webhooks *webhooks.Dispatcher
+	post     func(ctx context.Context, target string, body []byte) error
 }
 
 func NewInboundEngine(repo repository.Repository) *InboundEngine {
@@ -46,16 +53,6 @@ func (e *InboundEngine) ProcessInboundMessage(
 		return nil, nil, ErrRouteDisabled
 	}
 
-	rawRef := ""
-	if len(rawMIME) > 0 {
-		rawRef = fmt.Sprintf("inbound_raw_%s_%d", tenantID, time.Now().UnixNano())
-	}
-
-	status := "processed"
-	if route.Action == "discard" {
-		status = "discarded"
-	}
-
 	msg := &domain.InboundMessage{
 		ID:          crypto.NewULID(crypto.PrefixInboundMessage),
 		TenantID:    tenantID,
@@ -64,18 +61,37 @@ func (e *InboundEngine) ProcessInboundMessage(
 		ToAddress:   normTo,
 		Subject:     &subject,
 		SizeBytes:   len(rawMIME),
-		RawMIMERef:  &rawRef,
 		SPFStatus:   spfStatus,
 		DKIMStatus:  dkimStatus,
 		DMARCStatus: dmarcStatus,
 		SpamScore:   spamScore,
-		Status:      status,
+		Status:      "processed",
 		CreatedAt:   time.Now().UTC(),
+	}
+
+	if route.Action == "discard" {
+		msg.Status = "discarded"
+		if err := e.repo.SaveInboundMessage(ctx, msg); err != nil {
+			return nil, nil, err
+		}
+		return msg, route, nil
+	}
+
+	// Keep the raw message, then carry out the route's action (webhook, forward or store only).
+	if e.store != nil && len(rawMIME) > 0 {
+		key := fmt.Sprintf("%s/inbound/%s.eml", tenantID, msg.ID)
+		if err := e.store.Put(ctx, key, rawMIME); err == nil {
+			msg.RawMIMERef = &key
+		}
+	}
+	if err := e.runAction(ctx, msg, route, rawMIME); err != nil {
+		msg.Status = "failed"
 	}
 
 	if err := e.repo.SaveInboundMessage(ctx, msg); err != nil {
 		return nil, nil, err
 	}
+	e.dispatch(ctx, tenantID, "inbound.received", payload(msg, route, rawMIME))
 
 	return msg, route, nil
 }

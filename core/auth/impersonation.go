@@ -52,6 +52,17 @@ func (m *ImpersonationManager) StartImpersonation(
 		accessType = "read_only"
 	}
 
+	// One session per admin and tenant: a new one replaces the old, so its access and masking apply.
+	for {
+		old, err := m.repo.GetActiveImpersonationSession(ctx, actorUserID, targetTenantID)
+		if err != nil || old == nil {
+			break
+		}
+		if err := m.repo.EndImpersonationSession(ctx, old.ID); err != nil {
+			break
+		}
+	}
+
 	session := &domain.ImpersonationSession{
 		ID:               crypto.NewULID(crypto.PrefixImpersonationSession),
 		ActorUserID:      actorUserID,
@@ -86,8 +97,23 @@ func (m *ImpersonationManager) StartImpersonation(
 	return session, nil
 }
 
-// ExitImpersonation terminates an active impersonation session
+// ExitImpersonation terminates an active impersonation session. Only the admin who started it can
+// end it.
 func (m *ImpersonationManager) ExitImpersonation(ctx context.Context, sessionID, actorUserID string) error {
+	sessions, err := m.repo.ListImpersonationSessions(ctx, actorUserID, 1000, 0)
+	if err != nil {
+		return err
+	}
+	owned := false
+	for _, s := range sessions {
+		if s.ID == sessionID && s.ActorUserID == actorUserID {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		return repository.ErrNotFound
+	}
 	if err := m.repo.EndImpersonationSession(ctx, sessionID); err != nil {
 		return err
 	}
