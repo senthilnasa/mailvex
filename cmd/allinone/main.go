@@ -19,6 +19,7 @@ import (
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/storage"
+	"github.com/senthilnasa/mailvex/core/webhooks"
 	"github.com/senthilnasa/mailvex/smtp"
 	"github.com/senthilnasa/mailvex/worker"
 )
@@ -71,14 +72,16 @@ func NewAllInOneSupervisor(repo repository.Repository, store storage.Storage, lo
 	classifier := worker.NewClassifier(rules)
 
 	workerCfg := worker.WorkerConfig{
-		NodeID:        "homelab-node",
-		PlatformHost:  platformHost,
-		BounceDomain:  bounceDomain,
-		DefaultPort:   25,
-		ShutdownGrace: 10 * time.Second,
+		NodeID:          "homelab-node",
+		PlatformHost:    platformHost,
+		BounceDomain:    bounceDomain,
+		DefaultPort:     25,
+		ShutdownGrace:   10 * time.Second,
+		TrackingBaseURL: os.Getenv("MVX_APP_URL"),
 	}
 	deliveryWorker := worker.NewDeliveryWorker(repo, store, router, resolver, classifier, workerCfg)
 	deliveryWorker.SetEncryption(enc)
+	deliveryWorker.SetWebhookDispatcher(webhooks.NewDispatcher(repo, nil))
 
 	// Pre-seed default platform administrator credentials for immediate access
 	adminEmail := os.Getenv("ADMIN_EMAIL")

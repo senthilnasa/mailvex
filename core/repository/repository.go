@@ -3610,7 +3610,8 @@ func (r *MemoryRepository) ExecuteRetentionPurge(ctx context.Context, tenantID s
 	for msgID, evts := range r.events {
 		var kept []*domain.MessageEvent
 		for _, ev := range evts {
-			if ev.CreatedAt.Before(evtCutoff) {
+			// Only this tenant's events: other tenants have their own policies.
+			if ev.TenantID == tenantID && ev.CreatedAt.Before(evtCutoff) {
 				purgedEvents++
 			} else {
 				kept = append(kept, ev)
@@ -3622,7 +3623,7 @@ func (r *MemoryRepository) ExecuteRetentionPurge(ctx context.Context, tenantID s
 	purgedAttempts := 0
 	var keptAttempts []*domain.DeliveryAttempt
 	for _, att := range r.deliveryAttempts {
-		if att.CreatedAt.Before(attCutoff) {
+		if att.TenantID == tenantID && att.CreatedAt.Before(attCutoff) {
 			purgedAttempts++
 		} else {
 			keptAttempts = append(keptAttempts, att)

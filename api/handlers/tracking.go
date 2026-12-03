@@ -1,11 +1,13 @@
 package handlers
 
 import (
-	"fmt"
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/tracking"
 )
@@ -47,16 +49,19 @@ func (a *API) HandleOpenPixel(w http.ResponseWriter, r *http.Request) {
 			})
 
 			if !isBot {
-				evtPayload := fmt.Sprintf(`{"ip":"%s","user_agent":"%s"}`, truncIP, ua)
-				_ = a.repo.AddMessageEvent(r.Context(), &domain.MessageEvent{
+				evtPayload, _ := json.Marshal(map[string]string{"ip": truncIP, "user_agent": ua})
+				evt := &domain.MessageEvent{
+					ID:          crypto.NewULID(crypto.PrefixEvent),
 					TenantID:    tenantID,
 					MessageID:   messageID,
 					RecipientID: &recipientID,
 					Type:        "message.opened",
-					Data:        evtPayload,
+					Data:        string(evtPayload),
 					OccurredAt:  now,
 					CreatedAt:   now,
-				})
+				}
+				_ = a.repo.AddMessageEvent(r.Context(), evt)
+				a.dispatchTrackingEvent(evt, nil)
 
 				_ = a.repo.RecordAnalyticsEvent(r.Context(), tenantID, "message.opened", nil, nil, "unknown", "", 0, now)
 			}
@@ -122,21 +127,41 @@ func (a *API) HandleClickRedirect(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if !isBot {
-		evtPayload := fmt.Sprintf(`{"url":"%s","ip":"%s"}`, link.TargetURL, truncIP)
-		_ = a.repo.AddMessageEvent(r.Context(), &domain.MessageEvent{
+		evtPayload, _ := json.Marshal(map[string]string{"url": link.TargetURL, "ip": truncIP})
+		evt := &domain.MessageEvent{
+			ID:          crypto.NewULID(crypto.PrefixEvent),
 			TenantID:    tenantID,
 			MessageID:   messageID,
 			RecipientID: &recipientID,
 			Type:        "message.clicked",
-			Data:        evtPayload,
+			Data:        string(evtPayload),
 			OccurredAt:  now,
 			CreatedAt:   now,
-		})
+		}
+		_ = a.repo.AddMessageEvent(r.Context(), evt)
+		a.dispatchTrackingEvent(evt, map[string]any{"url": link.TargetURL})
 
 		_ = a.repo.RecordAnalyticsEvent(r.Context(), tenantID, "message.clicked", nil, nil, "unknown", "", 0, now)
 	}
 
 	http.Redirect(w, r, link.TargetURL, http.StatusFound)
+}
+
+// dispatchTrackingEvent sends an open or click to the tenant's webhooks in the background, so the
+// pixel or redirect is not held up by slow webhook endpoints.
+func (a *API) dispatchTrackingEvent(evt *domain.MessageEvent, extra map[string]any) {
+	if a.webhooks == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var rcpt *domain.MessageRecipient
+		if evt.RecipientID != nil {
+			rcpt, _ = a.repo.GetRecipient(ctx, *evt.RecipientID)
+		}
+		_ = a.webhooks.DispatchMessageEvent(ctx, evt.TenantID, evt.ID, evt.Type, evt.MessageID, nil, rcpt, extra)
+	}()
 }
 
 func extractClientIP(r *http.Request) string {

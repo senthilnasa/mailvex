@@ -14,8 +14,9 @@ import (
 	"github.com/senthilnasa/mailvex/core"
 	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
-	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/reports"
+	"github.com/senthilnasa/mailvex/core/repository"
+	"github.com/senthilnasa/mailvex/core/webhooks"
 )
 
 var (
@@ -38,10 +39,17 @@ func NewBackend(repo repository.Repository, ingest *core.IngestionEngine) *Backe
 	return &Backend{
 		repo:       repo,
 		ingest:     ingest,
-		reports:    reports.NewReportProcessor(repo, nil, nil),
+		reports:    newReportProcessor(repo),
 		authFails:  make(map[string]int),
 		blockedIPs: make(map[string]time.Time),
 	}
+}
+
+// newReportProcessor processes bounce, complaint and unsubscribe reports, sending their events to webhooks.
+func newReportProcessor(repo repository.Repository) *reports.ReportProcessor {
+	p := reports.NewReportProcessor(repo, nil, nil)
+	p.SetWebhookDispatcher(webhooks.NewDispatcher(repo, nil))
+	return p
 }
 
 func (b *Backend) SetReportProcessor(p *reports.ReportProcessor) {
@@ -105,6 +113,12 @@ func (s *Session) Auth(mech string) (sasl.Server, error) {
 			return ErrAuthFailed
 		}
 
+		// A credential limited to some networks only works from them.
+		if !core.IPAllowed(cred.AllowedCIDRs, s.clientIP) {
+			s.recordAuthFailure()
+			return ErrAuthFailed
+		}
+
 		s.authenticated = true
 		s.cred = cred
 		s.tenantID = cred.TenantID
@@ -160,6 +174,14 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 			}
 		}
 		if !allowed {
+			return ErrSenderDenied
+		}
+	}
+
+	// A credential limited to some sending domains may not send from others.
+	if s.cred != nil && len(s.cred.AllowedDomains) > 0 {
+		_, fromDomain, err := core.ParseCleanAddress(from)
+		if err != nil || !core.DomainAllowed(s.cred.AllowedDomains, fromDomain) {
 			return ErrSenderDenied
 		}
 	}
@@ -245,11 +267,20 @@ func (s *Session) Data(r io.Reader) error {
 	}
 
 	var credID *string
+	streamName := ""
 	if s.cred != nil {
 		credID = &s.cred.ID
+		// A credential bound to a stream sends on it (its suppressions, priority and headers).
+		if s.cred.StreamID != nil && *s.cred.StreamID != "" {
+			st, err := s.backend.repo.GetStream(ctx, s.tenantID, *s.cred.StreamID)
+			if err != nil || st == nil {
+				return &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 7, 1}, Message: "The stream this credential is bound to no longer exists"}
+			}
+			streamName = st.Name
+		}
 	}
 
-	_, err = s.backend.ingest.IngestRawMIME(ctx, s.tenantID, s.from, s.to, raw, credID)
+	_, err = s.backend.ingest.IngestRawMIME(ctx, s.tenantID, s.from, s.to, raw, credID, streamName)
 	if err != nil {
 		if errors.Is(err, core.ErrDomainNotVerified) {
 			return ErrSenderDenied

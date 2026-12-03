@@ -61,6 +61,10 @@ type IngestRequest struct {
 	Headers          map[string]string
 	Attachments      []mime.Attachment
 	StreamName       string
+	TrackOpens       bool
+	TrackClicks      bool
+	UnsubscribeURL   string
+	ScheduledAt      *time.Time // held in the queue until then; nil or past sends now
 	Tags             []string
 	Metadata         map[string]string
 	Environment      string // "live", "development", "test"
@@ -91,13 +95,13 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 	if strings.ContainsAny(req.FromAddress, "\r\n") || strings.ContainsAny(req.Subject, "\r\n") {
 		return nil, ErrHeaderInjection
 	}
-	for _, to := range req.To {
-		if strings.ContainsAny(to, "\r\n") {
+	for _, addr := range append(append(append([]string{}, req.To...), req.Cc...), req.Bcc...) {
+		if strings.ContainsAny(addr, "\r\n") {
 			return nil, ErrHeaderInjection
 		}
 	}
 
-	if len(req.To) == 0 {
+	if len(req.To)+len(req.Cc)+len(req.Bcc) == 0 {
 		return nil, errors.New("no recipients specified")
 	}
 
@@ -146,9 +150,16 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 
 	streams, _ := eng.repo.ListStreams(ctx, req.TenantID)
 	var streamID string
+	streamType := "transactional"
+	if streamName == "broadcast" {
+		streamType = "broadcast"
+	}
 	for _, s := range streams {
 		if s.Name == streamName {
 			streamID = s.ID
+			if s.Type == "broadcast" || s.Type == "transactional" {
+				streamType = s.Type
+			}
 			break
 		}
 	}
@@ -160,10 +171,9 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 	msgID := crypto.NewULID(crypto.PrefixMessage)
 	headerMsgID := fmt.Sprintf("<%s@%s>", crypto.NewULID(""), fromDomainName)
 
+	// The stream's type, not its name, decides: a custom stream can be a broadcast stream.
 	priority := 1
-	if streamName == "transactional" {
-		priority = 1
-	} else if streamName == "broadcast" {
+	if streamType == "broadcast" {
 		priority = 2
 	}
 
@@ -186,8 +196,20 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		SizeBytes:        len(req.RawMIME) + len(req.BodyText) + len(req.BodyHTML),
 		Tags:             req.Tags,
 		Metadata:         req.Metadata,
+		TrackOpens:       req.TrackOpens,
+		TrackClicks:      req.TrackClicks,
 		QueuedAt:         time.Now().UTC(),
 		CreatedAt:        time.Now().UTC(),
+	}
+
+	if u := strings.TrimSpace(req.UnsubscribeURL); u != "" {
+		msg.UnsubscribeURL = &u
+	}
+	availableAt := time.Now().UTC()
+	if req.ScheduledAt != nil && req.ScheduledAt.After(availableAt) {
+		at := req.ScheduledAt.UTC()
+		msg.ScheduledAt = &at
+		availableAt = at
 	}
 
 	// 6. Recipients and VERP tokens (§17.2)
@@ -209,11 +231,17 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		allAddrs = append(allAddrs, rcptSpec{addr: bcc, rcptType: "bcc"})
 	}
 
+	seen := make(map[string]bool, len(allAddrs))
 	for _, item := range allAddrs {
 		cleanAddr, rcptDomain, err := ParseCleanAddress(item.addr)
 		if err != nil || cleanAddr == "" {
 			continue
 		}
+		// One copy per address, even when it is listed in To and Cc (or twice in one list).
+		if seen[cleanAddr] {
+			continue
+		}
+		seen[cleanAddr] = true
 
 		rcptID := crypto.NewULID(crypto.PrefixRecipient)
 		recipientIDs = append(recipientIDs, rcptID)
@@ -293,7 +321,7 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		TenantID:    req.TenantID,
 		Stream:      outboxStream,
 		Payload:     string(taskPayload),
-		AvailableAt: time.Now().UTC(),
+		AvailableAt: availableAt,
 		CreatedAt:   time.Now().UTC(),
 	}
 
@@ -354,7 +382,8 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 }
 
 // IngestRawMIME ingests an SMTP submission session after normalizing device MIME
-func (eng *IngestionEngine) IngestRawMIME(ctx context.Context, tenantID, from string, to []string, rawMIME []byte, credID *string) (*IngestResult, error) {
+// streamName is the stream the SMTP credential is bound to; empty means transactional.
+func (eng *IngestionEngine) IngestRawMIME(ctx context.Context, tenantID, from string, to []string, rawMIME []byte, credID *string, streamName string) (*IngestResult, error) {
 	parts := strings.Split(from, "@")
 	domainName := "localhost"
 	if len(parts) == 2 {
@@ -370,8 +399,15 @@ func (eng *IngestionEngine) IngestRawMIME(ctx context.Context, tenantID, from st
 	if parsed.From == "" {
 		parsed.From = from
 	}
+	var bcc []string
 	if len(to) > 0 {
-		parsed.To = to
+		// The envelope says who gets a copy; the headers say how each was addressed.
+		// Envelope recipients missing from To and Cc were Bcc'd.
+		parsed.To, parsed.Cc, bcc = classifyEnvelope(to, parsed.To, parsed.Cc)
+	}
+	var replyTo *string
+	if rt := strings.TrimSpace(parsed.ReplyTo); rt != "" {
+		replyTo = &rt
 	}
 
 	req := &IngestRequest{
@@ -380,13 +416,44 @@ func (eng *IngestionEngine) IngestRawMIME(ctx context.Context, tenantID, from st
 		SMTPCredentialID: credID,
 		FromAddress:      parsed.From,
 		FromName:         parsed.FromName,
+		ReplyTo:          replyTo,
 		To:               parsed.To,
 		Cc:               parsed.Cc,
+		Bcc:              bcc,
 		Subject:          parsed.Subject,
 		BodyText:         parsed.BodyText,
 		RawMIME:          normalized,
-		StreamName:       "transactional",
+		StreamName:       streamName,
 	}
 
 	return eng.Ingest(ctx, req)
+}
+
+// classifyEnvelope sorts SMTP envelope recipients into to, cc and bcc by the message's To and Cc
+// headers. Only envelope recipients are returned: header addresses not in the envelope get no copy.
+func classifyEnvelope(envelope, headerTo, headerCc []string) (to, cc, bcc []string) {
+	clean := func(list []string) map[string]bool {
+		set := make(map[string]bool, len(list))
+		for _, a := range list {
+			if c, _, err := ParseCleanAddress(a); err == nil {
+				set[c] = true
+			}
+		}
+		return set
+	}
+	inTo, inCc := clean(headerTo), clean(headerCc)
+	for _, a := range envelope {
+		c, _, err := ParseCleanAddress(a)
+		switch {
+		case err != nil:
+			to = append(to, a) // left for Ingest to skip
+		case inTo[c]:
+			to = append(to, a)
+		case inCc[c]:
+			cc = append(cc, a)
+		default:
+			bcc = append(bcc, a)
+		}
+	}
+	return to, cc, bcc
 }

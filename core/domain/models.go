@@ -173,6 +173,9 @@ type Message struct {
 	RawMIMERef        *string    `json:"raw_mime_ref,omitempty"`
 	Tags              []string   `json:"tags,omitempty"`
 	Metadata          map[string]string `json:"metadata,omitempty"`
+	TrackOpens        bool       `json:"track_opens"`
+	TrackClicks       bool       `json:"track_clicks"`
+	UnsubscribeURL    *string    `json:"unsubscribe_url,omitempty"`
 	ScheduledAt       *time.Time `json:"scheduled_at,omitempty"`
 	QueuedAt          time.Time  `json:"queued_at"`
 	SentAt            *time.Time `json:"sent_at,omitempty"`

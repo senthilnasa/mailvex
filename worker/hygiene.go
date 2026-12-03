@@ -61,6 +61,9 @@ func SanitizeAndDecorateMIME(rawMIME []byte, params HygieneParams) ([]byte, erro
 		}
 	}
 
+	// Bcc recipients must not be visible to anyone who gets a copy.
+	hdr.Del("Bcc")
+
 	// 2. Ensure Message-ID
 	if hdr.Get("Message-ID") == "" {
 		dom := params.SendingDomain

@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +96,52 @@ func validateCustomHeaders(headers map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// checkKeyRestrictions holds an API key to its allowed sending domains and stream. A key bound to
+// a stream sends on it when the request names none, and may not name another one.
+// On failure it writes the error response and returns false.
+func (a *API) checkKeyRestrictions(w http.ResponseWriter, r *http.Request, tenantID, fromDomain string, stream *string) bool {
+	k, _ := r.Context().Value(middleware.APIKeyKey).(*domain.APIKey)
+	if k == nil {
+		return true
+	}
+	if !core.DomainAllowed(k.AllowedDomains, fromDomain) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"sender_domain_not_allowed","message":"This API key may not send from this domain"}}`))
+		return false
+	}
+	if k.StreamID != nil && *k.StreamID != "" {
+		st, err := a.repo.GetStream(r.Context(), tenantID, *k.StreamID)
+		if err != nil || st == nil {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"stream_not_allowed","message":"The stream this API key is bound to no longer exists"}}`))
+			return false
+		}
+		if *stream == "" {
+			*stream = st.Name
+		} else if *stream != st.Name {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"stream_not_allowed","message":"This API key may only send on its own stream"}}`))
+			return false
+		}
+	}
+	return true
+}
+
+// validateUnsubscribeURL accepts an empty value or an absolute http(s) URL on one line.
+// On failure it writes the error response and returns false.
+func validateUnsubscribeURL(w http.ResponseWriter, raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if containsCRLF(raw) || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_unsubscribe_url","message":"unsubscribe_url must be an absolute http(s) URL"}}`))
+		return false
+	}
+	return true
 }
 
 // decodeAttachments decodes the base64 attachments of a send request and enforces the 20 MB total.
@@ -236,6 +284,9 @@ func (a *API) SendEmailHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !validateUnsubscribeURL(w, req.UnsubscribeURL) {
+		return
+	}
 
 	// 7. Parse sender domain & verify domain ownership in tenant
 	parsedFrom, err := mail.ParseAddress(req.From)
@@ -301,6 +352,9 @@ func (a *API) SendEmailHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 10. Prepare and execute Ingestion
 	stream := req.Stream
+	if !a.checkKeyRestrictions(w, r, tenantID, fromDomain, &stream) {
+		return
+	}
 	if stream == "" {
 		stream = "transactional"
 	}
@@ -316,24 +370,28 @@ func (a *API) SendEmailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ingestReq := core.IngestRequest{
-		TenantID:    tenantID,
-		Source:      "api",
-		APIKeyID:    apiKeyIDPtr,
-		FromAddress: parsedFrom.Address,
-		FromName:    parsedFrom.Name,
-		ReplyTo:     replyToPtr,
-		To:          req.To,
-		Cc:          req.Cc,
-		Bcc:         req.Bcc,
-		Subject:     subject,
-		BodyHTML:    htmlBody,
-		BodyText:    textBody,
-		Headers:     req.Headers,
-		Attachments: attachments,
-		StreamName:  stream,
-		Tags:        req.Tags,
-		Metadata:    req.Metadata,
-		Environment: environment,
+		TenantID:       tenantID,
+		Source:         "api",
+		APIKeyID:       apiKeyIDPtr,
+		FromAddress:    parsedFrom.Address,
+		FromName:       parsedFrom.Name,
+		ReplyTo:        replyToPtr,
+		To:             req.To,
+		Cc:             req.Cc,
+		Bcc:            req.Bcc,
+		Subject:        subject,
+		BodyHTML:       htmlBody,
+		BodyText:       textBody,
+		Headers:        req.Headers,
+		Attachments:    attachments,
+		StreamName:     stream,
+		TrackOpens:     req.TrackOpens != nil && *req.TrackOpens,
+		TrackClicks:    req.TrackClicks != nil && *req.TrackClicks,
+		UnsubscribeURL: req.UnsubscribeURL,
+		ScheduledAt:    req.ScheduledAt,
+		Tags:           req.Tags,
+		Metadata:       req.Metadata,
+		Environment:    environment,
 	}
 
 	msgRes, err := a.ingest.Ingest(r.Context(), &ingestReq)
@@ -439,6 +497,12 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"code":"no_recipients","message":"At least one recipient is required"}}`, http.StatusBadRequest)
 		return
 	}
+	// Each batch item is its own message to one recipient; a shared Cc/Bcc would get every copy.
+	if len(req.Cc) > 0 || len(req.Bcc) > 0 || len(req.To) > 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"unsupported_field","message":"to, cc and bcc are not supported on batch sends; list each address in recipients"}}`))
+		return
+	}
 	if len(req.Recipients) > 500 {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"code":"batch_limit_exceeded","message":"Batch items cannot exceed 500"}}`))
@@ -452,6 +516,9 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	attachments, ok := decodeAttachments(w, req.Attachments)
 	if !ok {
+		return
+	}
+	if !validateUnsubscribeURL(w, req.UnsubscribeURL) {
 		return
 	}
 
@@ -489,6 +556,9 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream := req.Stream
+	if !a.checkKeyRestrictions(w, r, tenantID, fromDomain, &stream) {
+		return
+	}
 	if stream == "" {
 		stream = "transactional"
 	}
@@ -531,10 +601,17 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 
 		if req.TemplateID != "" {
 			tmplVer, err := a.repo.GetPublishedTemplateVersion(r.Context(), tenantID, req.TemplateID)
-			if err == nil && tmplVer != nil {
-				subject, _ = template.Render(tmplVer.Subject, mergedVars, template.Options{AutoEscape: false})
-				htmlBody, _ = template.Render(tmplVer.HTML, mergedVars, template.Options{AutoEscape: true})
-				textBody, _ = template.Render(tmplVer.Text, mergedVars, template.Options{AutoEscape: false})
+			if err != nil || tmplVer == nil {
+				results[i] = BatchItemResult{Error: "template_not_found: published template version not found"}
+				continue
+			}
+			var sErr, hErr, tErr error
+			subject, sErr = template.Render(tmplVer.Subject, mergedVars, template.Options{AutoEscape: false})
+			htmlBody, hErr = template.Render(tmplVer.HTML, mergedVars, template.Options{AutoEscape: true})
+			textBody, tErr = template.Render(tmplVer.Text, mergedVars, template.Options{AutoEscape: false})
+			if err := errors.Join(sErr, hErr, tErr); err != nil {
+				results[i] = BatchItemResult{Error: "template_render_error: " + err.Error()}
+				continue
 			}
 		}
 
@@ -544,22 +621,26 @@ func (a *API) SendEmailBatchHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		ingestReq := core.IngestRequest{
-			TenantID:    tenantID,
-			Source:      "api",
-			APIKeyID:    apiKeyIDPtr,
-			FromAddress: parsedFrom.Address,
-			FromName:    parsedFrom.Name,
-			ReplyTo:     replyToPtr,
-			To:          []string{rcpt.To},
-			Subject:     subject,
-			BodyHTML:    htmlBody,
-			BodyText:    textBody,
-			Headers:     req.Headers,
-			Attachments: attachments,
-			StreamName:  stream,
-			Tags:        req.Tags,
-			Metadata:    mergedMeta,
-			Environment: environment,
+			TenantID:       tenantID,
+			Source:         "api",
+			APIKeyID:       apiKeyIDPtr,
+			FromAddress:    parsedFrom.Address,
+			FromName:       parsedFrom.Name,
+			ReplyTo:        replyToPtr,
+			To:             []string{rcpt.To},
+			Subject:        subject,
+			BodyHTML:       htmlBody,
+			BodyText:       textBody,
+			Headers:        req.Headers,
+			Attachments:    attachments,
+			StreamName:     stream,
+			TrackOpens:     req.TrackOpens != nil && *req.TrackOpens,
+			TrackClicks:    req.TrackClicks != nil && *req.TrackClicks,
+			UnsubscribeURL: req.UnsubscribeURL,
+			ScheduledAt:    req.ScheduledAt,
+			Tags:           req.Tags,
+			Metadata:       mergedMeta,
+			Environment:    environment,
 		}
 
 		msgRes, err := a.ingest.Ingest(r.Context(), &ingestReq)

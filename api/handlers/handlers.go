@@ -11,19 +11,19 @@ import (
 
 	"github.com/senthilnasa/mailvex/api/middleware"
 	"github.com/senthilnasa/mailvex/core"
+	"github.com/senthilnasa/mailvex/core/alerts"
 	"github.com/senthilnasa/mailvex/core/analytics"
 	"github.com/senthilnasa/mailvex/core/audit"
+	"github.com/senthilnasa/mailvex/core/auth"
 	"github.com/senthilnasa/mailvex/core/crypto"
+	"github.com/senthilnasa/mailvex/core/dnsbl"
 	"github.com/senthilnasa/mailvex/core/domain"
+	"github.com/senthilnasa/mailvex/core/health"
 	"github.com/senthilnasa/mailvex/core/inbound"
 	"github.com/senthilnasa/mailvex/core/privacy"
-	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/reports"
+	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/retention"
-	"github.com/senthilnasa/mailvex/core/alerts"
-	"github.com/senthilnasa/mailvex/core/auth"
-	"github.com/senthilnasa/mailvex/core/dnsbl"
-	"github.com/senthilnasa/mailvex/core/health"
 	"github.com/senthilnasa/mailvex/core/storage"
 	"github.com/senthilnasa/mailvex/core/tracking"
 	"github.com/senthilnasa/mailvex/core/warmup"
@@ -59,15 +59,18 @@ func NewAPI(repo repository.Repository, auditService *audit.Service, encryption 
 	}
 	store := storage.NewMemoryStorage()
 	alertsEngine := alerts.NewEngine(repo, nil)
+	dispatcher := webhooks.NewDispatcher(repo, nil)
+	reportProcessor := reports.NewReportProcessor(repo, nil, nil)
+	reportProcessor.SetWebhookDispatcher(dispatcher)
 	return &API{
 		repo:             repo,
 		audit:            auditService,
 		encryption:       encryption,
 		storage:          store,
 		ingest:           core.NewIngestionEngine(repo, store),
-		reports:          reports.NewReportProcessor(repo, nil, nil),
+		reports:          reportProcessor,
 		analytics:        analytics.NewEngine(repo),
-		webhooks:         webhooks.NewDispatcher(repo, nil),
+		webhooks:         dispatcher,
 		privacy:          privacy.NewPrivacyService(repo),
 		retention:        retention.NewRetentionService(repo),
 		tracking:         tracking.NewTrackingEngine(nil, repo),
@@ -494,7 +497,7 @@ func (a *API) MeHandler(w http.ResponseWriter, r *http.Request) {
 			"organization_id":   user.OrganizationID,
 			"is_platform_admin": user.IsPlatformAdmin,
 		},
-		"active_tenant_id": tenantID,
+		"active_tenant_id":  tenantID,
 		"available_tenants": tenants,
 	})
 }

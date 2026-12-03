@@ -81,11 +81,12 @@ func main() {
 	classifier := worker.NewClassifier(rules)
 
 	workerCfg := worker.WorkerConfig{
-		NodeID:        "api-node-1",
-		PlatformHost:  cfg.SMTPHostname,
-		BounceDomain:  "bounce." + cfg.SMTPHostname,
-		DefaultPort:   25,
-		ShutdownGrace: 10 * time.Second,
+		NodeID:          "api-node-1",
+		PlatformHost:    cfg.SMTPHostname,
+		BounceDomain:    "bounce." + cfg.SMTPHostname,
+		DefaultPort:     25,
+		ShutdownGrace:   10 * time.Second,
+		TrackingBaseURL: cfg.AppURL,
 	}
 	deliveryWorker := worker.NewDeliveryWorker(repo, server.Storage(), router, resolver, classifier, workerCfg)
 	deliveryWorker.SetEncryption(enc)
@@ -407,4 +408,3 @@ Uj2MO4wLvHQdWEG2gcUS55xI
 
 	_ = repo.SetSetting(ctx, "setup_completed", "true")
 }
-

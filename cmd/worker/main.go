@@ -49,11 +49,12 @@ func main() {
 	classifier := worker.NewClassifier(rules)
 
 	workerCfg := worker.WorkerConfig{
-		NodeID:        "node-1",
-		PlatformHost:  cfg.SMTPHostname,
-		BounceDomain:  "bounce." + cfg.SMTPHostname,
-		DefaultPort:   25,
-		ShutdownGrace: 30 * time.Second,
+		NodeID:          "node-1",
+		PlatformHost:    cfg.SMTPHostname,
+		BounceDomain:    "bounce." + cfg.SMTPHostname,
+		DefaultPort:     25,
+		ShutdownGrace:   30 * time.Second,
+		TrackingBaseURL: cfg.AppURL,
 	}
 
 	deliveryWorker := worker.NewDeliveryWorker(repo, store, router, resolver, classifier, workerCfg)

@@ -13,6 +13,7 @@ import (
 	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/repository"
+	"github.com/senthilnasa/mailvex/core/webhooks"
 	"github.com/senthilnasa/mailvex/worker"
 )
 
@@ -38,6 +39,7 @@ type ProcessARFResult struct {
 }
 
 type ReportProcessor struct {
+	webhooks    *webhooks.Dispatcher
 	repo        repository.Repository
 	classifier  *worker.Classifier
 	verpSecret  []byte
@@ -57,6 +59,18 @@ func NewReportProcessor(repo repository.Repository, verpSecret, unsubSecret []by
 		verpSecret:  verpSecret,
 		unsubSecret: unsubSecret,
 	}
+}
+
+// SetWebhookDispatcher makes bounce, deferral, complaint and unsubscribe events reach the
+// tenant's webhooks, like the delivery worker's own events.
+func (p *ReportProcessor) SetWebhookDispatcher(d *webhooks.Dispatcher) {
+	p.webhooks = d
+}
+
+// recordEvent stores a message event and sends it to the tenant's webhooks.
+func (p *ReportProcessor) recordEvent(ctx context.Context, evt *domain.MessageEvent, msg *domain.Message, rcpt *domain.MessageRecipient, extra map[string]any) {
+	_ = p.repo.AddMessageEvent(ctx, evt)
+	_ = p.webhooks.DispatchMessageEvent(ctx, evt.TenantID, evt.ID, evt.Type, evt.MessageID, msg, rcpt, extra)
 }
 
 // ProcessInboundDSN processes an inbound bounce DSN email (§18.1)
@@ -147,7 +161,7 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 		})
 
 		// Emit message.bounced event (§13.2)
-		_ = p.repo.AddMessageEvent(ctx, &domain.MessageEvent{
+		p.recordEvent(ctx, &domain.MessageEvent{
 			ID:          crypto.NewULID(crypto.PrefixEvent),
 			TenantID:    rcpt.TenantID,
 			MessageID:   rcpt.MessageID,
@@ -156,7 +170,7 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 			Data:        fmt.Sprintf(`{"address":"%s","status":"%s","action":"%s","classification":"%s","diag":"%s"}`, rcpt.Address, parsed.Status, parsed.Action, parsed.Classification, escapeJSON(parsed.DiagnosticCode)),
 			OccurredAt:  now,
 			CreatedAt:   now,
-		})
+		}, msg, rcpt, map[string]any{"classification": parsed.Classification, "bounce_type": "hard_bounce", "action": parsed.Action, "reason": parsed.DiagnosticCode, "enhanced_code": parsed.Status})
 
 		// Auto-suppress address (§15 step 3, §18.1)
 		suppReason := fmt.Sprintf("Asynchronous DSN hard bounce: %s (%s)", parsed.Status, parsed.Classification)
@@ -205,7 +219,7 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 	} else {
 		// Soft bounce / deferred
 		_ = p.repo.UpdateRecipientDelivery(ctx, rcpt.ID, "deferred", rcpt.Attempts+1, &parsed.Status, &parsed.DiagnosticCode, nil, nil, nil, nil)
-		_ = p.repo.AddMessageEvent(ctx, &domain.MessageEvent{
+		p.recordEvent(ctx, &domain.MessageEvent{
 			ID:          crypto.NewULID(crypto.PrefixEvent),
 			TenantID:    rcpt.TenantID,
 			MessageID:   rcpt.MessageID,
@@ -214,7 +228,7 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 			Data:        fmt.Sprintf(`{"address":"%s","status":"%s","action":"%s","classification":"%s"}`, rcpt.Address, parsed.Status, parsed.Action, parsed.Classification),
 			OccurredAt:  now,
 			CreatedAt:   now,
-		})
+		}, msg, rcpt, map[string]any{"classification": parsed.Classification, "action": parsed.Action, "enhanced_code": parsed.Status})
 
 		var streamIDPtr, domainIDPtr *string
 		campaignTag := "default"
@@ -326,7 +340,7 @@ func (p *ReportProcessor) ProcessInboundARF(ctx context.Context, rawMIME []byte)
 		if recipientID != "" {
 			rcptIDPtr = &recipientID
 		}
-		_ = p.repo.AddMessageEvent(ctx, &domain.MessageEvent{
+		p.recordEvent(ctx, &domain.MessageEvent{
 			ID:          crypto.NewULID(crypto.PrefixEvent),
 			TenantID:    tenantID,
 			MessageID:   messageID,
@@ -335,7 +349,7 @@ func (p *ReportProcessor) ProcessInboundARF(ctx context.Context, rawMIME []byte)
 			Data:        fmt.Sprintf(`{"feedback_type":"%s","address":"%s","reported_domain":"%s"}`, parsed.FeedbackType, recipientAddr, parsed.ReportedDomain),
 			OccurredAt:  now,
 			CreatedAt:   now,
-		})
+		}, msg, nil, map[string]any{"feedback_type": parsed.FeedbackType, "recipient": recipientAddr, "recipient_id": recipientID})
 	}
 
 	// 3. Immediately add address to suppressions table (type: complaint, source: fbl)
@@ -440,7 +454,7 @@ func (p *ReportProcessor) ProcessMailtoUnsubscribe(ctx context.Context, recipien
 	}
 
 	// Emit message.unsubscribed event
-	_ = p.repo.AddMessageEvent(ctx, &domain.MessageEvent{
+	p.recordEvent(ctx, &domain.MessageEvent{
 		ID:          crypto.NewULID(crypto.PrefixEvent),
 		TenantID:    rcpt.TenantID,
 		MessageID:   rcpt.MessageID,
@@ -449,7 +463,7 @@ func (p *ReportProcessor) ProcessMailtoUnsubscribe(ctx context.Context, recipien
 		Data:        fmt.Sprintf(`{"address":"%s","source":"mailto"}`, rcpt.Address),
 		OccurredAt:  now,
 		CreatedAt:   now,
-	})
+	}, msg, rcpt, map[string]any{"source": "mailto"})
 
 	var domainIDPtr *string
 	campaignTag := "default"

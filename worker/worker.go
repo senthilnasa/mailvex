@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/mail"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,33 +18,38 @@ import (
 	"github.com/senthilnasa/mailvex/core/mime"
 	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/storage"
+	"github.com/senthilnasa/mailvex/core/tracking"
 	"github.com/senthilnasa/mailvex/core/webhooks"
 )
 
 type WorkerConfig struct {
-	NodeID          string
-	PlatformHost    string
-	BounceDomain    string
-	DefaultPort     int // default 25, can be overridden for tests
-	ShutdownGrace   time.Duration
+	NodeID        string
+	PlatformHost  string
+	BounceDomain  string
+	DefaultPort   int // default 25, can be overridden for tests
+	ShutdownGrace time.Duration
+	// TrackingBaseURL is the public address of the API that serves /o/ and /c/ (MVX_APP_URL).
+	// Open/click tracking is skipped while it is empty or points at localhost.
+	TrackingBaseURL string
 }
 
 type DeliveryWorker struct {
-	repo            repository.Repository
-	storage         storage.Storage
-	router          *Router
-	resolver        MXResolver
-	classifier      *Classifier
-	retry           *RetryScheduler
-	directTransport Transport
-	relayTransport  Transport
+	repo              repository.Repository
+	storage           storage.Storage
+	router            *Router
+	resolver          MXResolver
+	classifier        *Classifier
+	retry             *RetryScheduler
+	directTransport   Transport
+	relayTransport    Transport
 	encryption        *crypto.EnvelopeEncryption
 	webhookDispatcher *webhooks.Dispatcher
+	tracking          *tracking.TrackingEngine
 	cfg               WorkerConfig
 
-	inFlightWg      sync.WaitGroup
-	draining        atomic.Bool
-	stopCh          chan struct{}
+	inFlightWg sync.WaitGroup
+	draining   atomic.Bool
+	stopCh     chan struct{}
 }
 
 func NewDeliveryWorker(
@@ -73,6 +80,7 @@ func NewDeliveryWorker(
 		directTransport: NewDirectMXTransport(),
 		relayTransport:  NewRelayTransport(),
 		cfg:             cfg,
+		tracking:        tracking.NewTrackingEngine(nil, repo),
 		stopCh:          make(chan struct{}),
 	}
 }
@@ -113,28 +121,58 @@ func (w *DeliveryWorker) recordAndDispatchEvent(ctx context.Context, tenantID st
 		CreatedAt:   now,
 	})
 	if w.webhookDispatcher != nil {
-		payload := map[string]any{
-			"id":           msg.ID,
-			"message_id":   msg.ID,
-			"type":         eventType,
-			"event":        eventType,
-			"from_address": msg.FromAddress,
-			"subject":      msg.Subject,
-			"metadata":     msg.Metadata,
-			"tags":         msg.Tags,
-		}
-		if rcpt != nil {
-			payload["recipient_id"] = rcpt.ID
-			payload["recipient"] = rcpt.Address
-			payload["status"] = rcpt.Status
-		}
-		for k, v := range webhookData {
-			payload[k] = v
-		}
-		_ = w.webhookDispatcher.DispatchEvent(ctx, tenantID, evtID, eventType, payload)
+		_ = w.webhookDispatcher.DispatchMessageEvent(ctx, tenantID, evtID, eventType, msg.ID, msg, rcpt, webhookData)
 	}
 }
 
+// isBroadcastStream tells whether a message goes out as bulk mail (List-Unsubscribe headers).
+// The stream's type decides; for a stream that no longer exists, the priority it was queued with.
+func isBroadcastStream(stream *domain.MessageStream, streamName string, msg *domain.Message) bool {
+	if stream != nil {
+		return stream.Type == "broadcast" || streamName == "broadcast"
+	}
+	return msg.Priority == 2
+}
+
+// applyTracking adds the open pixel and/or click redirects to the HTML of one recipient's copy,
+// when the message asked for them and a public tracking address is configured.
+func (w *DeliveryWorker) applyTracking(ctx context.Context, msg *domain.Message, rcpt *domain.MessageRecipient, rawMIME []byte) []byte {
+	if !msg.TrackOpens && !msg.TrackClicks {
+		return rawMIME
+	}
+	base := publicTrackingBase(w.cfg.TrackingBaseURL)
+	if base == "" {
+		return rawMIME
+	}
+	out, err := mime.RewriteHTMLParts(rawMIME, func(html string) string {
+		res, err := w.tracking.RewriteHTML(ctx, html, msg.TenantID, msg.ID, rcpt.ID, base, msg.TrackOpens, msg.TrackClicks)
+		if err != nil {
+			return html
+		}
+		return res
+	})
+	if err != nil {
+		return rawMIME
+	}
+	return out
+}
+
+// publicTrackingBase returns the tracking base URL, or "" when it is not an absolute http(s) URL
+// reachable from the internet (empty, localhost, loopback): rewriting links to it would break them.
+func publicTrackingBase(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return ""
+	}
+	return strings.TrimRight(u.String(), "/")
+}
 
 // IsDraining returns true if the worker is draining for shutdown
 func (w *DeliveryWorker) IsDraining() bool {
@@ -249,6 +287,9 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 		rawMIME = mime.BuildMessage(msg.FromAddress, rcpt.Address, msg.Subject, "Hello", "")
 	}
 
+	// 7b. Open/click tracking for this recipient, when the sender asked for it
+	rawMIME = w.applyTracking(ctx, msg, rcpt, rawMIME)
+
 	// 8. Resolve domain name for DKIM & headers
 	domainName := "mailvex.local"
 	fromParts := strings.Split(msg.FromAddress, "@")
@@ -290,8 +331,11 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 		RecipientID:   rcpt.ID,
 		RecipientAddr: rcpt.Address,
 		VERPToken:     verpToken,
-		IsBroadcast:   (streamName == "broadcast"),
+		IsBroadcast:   isBroadcastStream(stream, streamName, msg),
 		CampaignTag:   "default",
+	}
+	if msg.UnsubscribeURL != nil && *msg.UnsubscribeURL != "" {
+		hygieneParams.UnsubscribeURL = msg.UnsubscribeURL
 	}
 	if len(msg.Tags) > 0 {
 		hygieneParams.CampaignTag = msg.Tags[0]
