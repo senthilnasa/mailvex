@@ -188,16 +188,19 @@ Once your containers are running:
 
 1. Open your browser and navigate to:  
    **`http://localhost:8080`** (or your server IP / domain).
-2. **Default Administrator Credentials:**
-   * **Email:** `admin@example.com`
-   * **Password:** `Password123!`
-3. **Change Administrator Password:**
-   Navigate to **Settings & Organization** in the console, or execute an immediate CLI reset:
+2. **Administrator password:** set `ADMIN_PASSWORD` (12+ characters) before the first start. Without
+   it the first admin gets a random password nobody knows. There is no default password: the old
+   `Password123!` is public and is refused at sign-in.
+3. **Set or reset the administrator password:** set `MVX_ADMIN_RESET_TOKEN` to a long random value,
+   restart, then:
    ```bash
    curl -X POST http://localhost:8080/v1/auth/reset-admin \
      -H "Content-Type: application/json" \
-     -d '{"email":"admin@yourdomain.com","password":"YourNewStrongPassword123!"}'
+     -H "X-Admin-Reset-Token: <the same value>" \
+     -d '{"email":"admin@yourdomain.com","password":"<new password, 12+ characters>"}'
    ```
+   This signs out every session of that admin. Then empty `MVX_ADMIN_RESET_TOKEN` and restart, which
+   turns the endpoint off again.
 
 ---
 

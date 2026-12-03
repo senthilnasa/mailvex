@@ -96,7 +96,7 @@ func TestAbuseReportLifecycle(t *testing.T) {
 
 	// 1. GET /v1/abuse-reports
 	reqList := httptest.NewRequest(http.MethodGet, "/v1/abuse-reports?status=pending", nil)
-	reqList.Header.Set("X-User-ID", userID)
+	reqList.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqList.Header.Set("X-Tenant-ID", tenantID)
 	wList := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wList, reqList)
@@ -112,7 +112,7 @@ func TestAbuseReportLifecycle(t *testing.T) {
 
 	// 2. GET /v1/abuse-reports/{id}
 	reqGet := httptest.NewRequest(http.MethodGet, "/v1/abuse-reports/"+reportID, nil)
-	reqGet.Header.Set("X-User-ID", userID)
+	reqGet.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqGet.Header.Set("X-Tenant-ID", tenantID)
 	wGet := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wGet, reqGet)
@@ -124,7 +124,7 @@ func TestAbuseReportLifecycle(t *testing.T) {
 	// 3. POST /v1/abuse-reports/{id}/resolve
 	resolveBody := `{"notes":"Verified legitimate traffic, customer whitelisted"}`
 	reqResolve := httptest.NewRequest(http.MethodPost, "/v1/abuse-reports/"+reportID+"/resolve", strings.NewReader(resolveBody))
-	reqResolve.Header.Set("X-User-ID", userID)
+	reqResolve.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqResolve.Header.Set("X-Tenant-ID", tenantID)
 	reqResolve.Header.Set("Content-Type", "application/json")
 	wResolve := httptest.NewRecorder()
@@ -146,7 +146,7 @@ func TestAbuseReportLifecycle(t *testing.T) {
 	// 4. POST /v1/abuse-reports/{id}/escalate
 	escalateBody := `{"notes":"Malicious volume detected, credentials revoked"}`
 	reqEscalate := httptest.NewRequest(http.MethodPost, "/v1/abuse-reports/"+reportID+"/escalate", strings.NewReader(escalateBody))
-	reqEscalate.Header.Set("X-User-ID", userID)
+	reqEscalate.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqEscalate.Header.Set("X-Tenant-ID", tenantID)
 	reqEscalate.Header.Set("Content-Type", "application/json")
 	wEscalate := httptest.NewRecorder()
@@ -269,7 +269,7 @@ Hello spam!
 
 	// 3. GET /v1/reports/fbl
 	reqFBL := httptest.NewRequest(http.MethodGet, "/v1/reports/fbl", nil)
-	reqFBL.Header.Set("X-User-ID", userID)
+	reqFBL.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqFBL.Header.Set("X-Tenant-ID", tenantID)
 	wFBL := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wFBL, reqFBL)
@@ -281,7 +281,7 @@ Hello spam!
 	// 4. POST & GET /v1/reports/postmaster
 	pmPayload := fmt.Sprintf(`{"domain_id":"%s","spam_rate":0.001,"domain_reputation":"high","dkim_success_rate":0.99}`, domID)
 	reqPMCreate := httptest.NewRequest(http.MethodPost, "/v1/reports/postmaster", strings.NewReader(pmPayload))
-	reqPMCreate.Header.Set("X-User-ID", userID)
+	reqPMCreate.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqPMCreate.Header.Set("X-Tenant-ID", tenantID)
 	reqPMCreate.Header.Set("Content-Type", "application/json")
 	wPMCreate := httptest.NewRecorder()
@@ -292,7 +292,7 @@ Hello spam!
 	}
 
 	reqPMList := httptest.NewRequest(http.MethodGet, "/v1/reports/postmaster?domain_id="+domID, nil)
-	reqPMList.Header.Set("X-User-ID", userID)
+	reqPMList.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqPMList.Header.Set("X-Tenant-ID", tenantID)
 	wPMList := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wPMList, reqPMList)

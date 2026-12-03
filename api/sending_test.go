@@ -85,7 +85,7 @@ func TestAPIKeyAuthenticationAndManagement(t *testing.T) {
 	// 1. Create API key using user session
 	createPayload := `{"name":"Backend Service","environment":"live","scopes":["send.email","messages.read"]}`
 	req := httptest.NewRequest("POST", "/v1/api-keys", strings.NewReader(createPayload))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -116,7 +116,7 @@ func TestAPIKeyAuthenticationAndManagement(t *testing.T) {
 
 	// 3. Revoke key
 	reqRevoke := httptest.NewRequest("DELETE", "/v1/api-keys/"+keyID, nil)
-	reqRevoke.Header.Set("X-User-ID", userID)
+	reqRevoke.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqRevoke.Header.Set("X-Tenant-ID", tenantID)
 	wRevoke := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wRevoke, reqRevoke)
@@ -142,7 +142,7 @@ func TestSendEmailWithAPIKeyAndDevelopmentSink(t *testing.T) {
 	// Create test environment API key (mvx_test_...)
 	createPayload := `{"name":"Dev Key","environment":"test","scopes":["send.email","messages.read"]}`
 	req := httptest.NewRequest("POST", "/v1/api-keys", strings.NewReader(createPayload))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -223,7 +223,7 @@ func TestIdempotencySemantics(t *testing.T) {
 
 	// 1. Initial Request
 	req1 := httptest.NewRequest("POST", "/v1/email", strings.NewReader(sendBody))
-	req1.Header.Set("X-User-ID", userID)
+	req1.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req1.Header.Set("X-Tenant-ID", tenantID)
 	req1.Header.Set("Idempotency-Key", idemKey)
 	req1.Header.Set("Content-Type", "application/json")
@@ -240,7 +240,7 @@ func TestIdempotencySemantics(t *testing.T) {
 
 	// 2. Exact same request with same Idempotency-Key -> original response
 	req2 := httptest.NewRequest("POST", "/v1/email", strings.NewReader(sendBody))
-	req2.Header.Set("X-User-ID", userID)
+	req2.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req2.Header.Set("X-Tenant-ID", tenantID)
 	req2.Header.Set("Idempotency-Key", idemKey)
 	req2.Header.Set("Content-Type", "application/json")
@@ -267,7 +267,7 @@ func TestIdempotencySemantics(t *testing.T) {
 		"text": "Modified body."
 	}`
 	req3 := httptest.NewRequest("POST", "/v1/email", strings.NewReader(diffBody))
-	req3.Header.Set("X-User-ID", userID)
+	req3.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req3.Header.Set("X-Tenant-ID", tenantID)
 	req3.Header.Set("Idempotency-Key", idemKey)
 	req3.Header.Set("Content-Type", "application/json")
@@ -356,7 +356,7 @@ func TestHeaderValidationAndCRLFFiltering(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest("POST", "/v1/email", strings.NewReader(tc.payload))
-			req.Header.Set("X-User-ID", userID)
+			req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 			req.Header.Set("X-Tenant-ID", tenantID)
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
@@ -387,7 +387,7 @@ func TestRecipientLimitsAndDomainVerification(t *testing.T) {
 		"text":    "Hello",
 	})
 	req := httptest.NewRequest("POST", "/v1/email", bytes.NewReader(payload))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -404,7 +404,7 @@ func TestRecipientLimitsAndDomainVerification(t *testing.T) {
 		"text": "Hello"
 	}`
 	reqUnverified := httptest.NewRequest("POST", "/v1/email", strings.NewReader(unverifiedPayload))
-	reqUnverified.Header.Set("X-User-ID", userID)
+	reqUnverified.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqUnverified.Header.Set("X-Tenant-ID", tenantID)
 	wUnverified := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wUnverified, reqUnverified)
@@ -426,7 +426,7 @@ func TestTemplateRenderingInEmailSend(t *testing.T) {
 		"publish_now": true
 	}`
 	reqTmpl := httptest.NewRequest("POST", "/v1/templates", strings.NewReader(tmplPayload))
-	reqTmpl.Header.Set("X-User-ID", userID)
+	reqTmpl.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqTmpl.Header.Set("X-Tenant-ID", tenantID)
 	wTmpl := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wTmpl, reqTmpl)
@@ -453,7 +453,7 @@ func TestTemplateRenderingInEmailSend(t *testing.T) {
 	}
 	sendBytes, _ := json.Marshal(sendPayload)
 	reqSend := httptest.NewRequest("POST", "/v1/email", bytes.NewReader(sendBytes))
-	reqSend.Header.Set("X-User-ID", userID)
+	reqSend.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqSend.Header.Set("X-Tenant-ID", tenantID)
 	wSend := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wSend, reqSend)
@@ -468,7 +468,7 @@ func TestTemplateRenderingInEmailSend(t *testing.T) {
 
 	// 3. Inspect message details and stored body
 	reqMsg := httptest.NewRequest("GET", "/v1/messages/"+msgID, nil)
-	reqMsg.Header.Set("X-User-ID", userID)
+	reqMsg.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqMsg.Header.Set("X-Tenant-ID", tenantID)
 	wMsg := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wMsg, reqMsg)
@@ -489,7 +489,7 @@ func TestTemplateRenderingInEmailSend(t *testing.T) {
 
 	// 4. Verify body retrieval
 	reqBody := httptest.NewRequest("GET", "/v1/messages/"+msgID+"/body", nil)
-	reqBody.Header.Set("X-User-ID", userID)
+	reqBody.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqBody.Header.Set("X-Tenant-ID", tenantID)
 	wBody := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wBody, reqBody)
@@ -513,7 +513,7 @@ func TestBatchSendingEndpoint(t *testing.T) {
 	}`
 
 	req := httptest.NewRequest("POST", "/v1/email/batch", strings.NewReader(batchPayload))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -553,7 +553,7 @@ func TestMessageReadAndCursorPagination(t *testing.T) {
 			"text": "Body %d"
 		}`, i, i, i)
 		req := httptest.NewRequest("POST", "/v1/email", strings.NewReader(payload))
-		req.Header.Set("X-User-ID", userID)
+		req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 		req.Header.Set("X-Tenant-ID", tenantID)
 		w := httptest.NewRecorder()
 		server.Handler().ServeHTTP(w, req)
@@ -565,7 +565,7 @@ func TestMessageReadAndCursorPagination(t *testing.T) {
 
 	// 1. Fetch page 1 (limit=2)
 	reqPage1 := httptest.NewRequest("GET", "/v1/messages?limit=2", nil)
-	reqPage1.Header.Set("X-User-ID", userID)
+	reqPage1.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqPage1.Header.Set("X-Tenant-ID", tenantID)
 	wPage1 := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wPage1, reqPage1)
@@ -585,7 +585,7 @@ func TestMessageReadAndCursorPagination(t *testing.T) {
 
 	// 2. Fetch page 2 using cursor
 	reqPage2 := httptest.NewRequest("GET", "/v1/messages?limit=2&cursor="+nextCursor, nil)
-	reqPage2.Header.Set("X-User-ID", userID)
+	reqPage2.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqPage2.Header.Set("X-Tenant-ID", tenantID)
 	wPage2 := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wPage2, reqPage2)
@@ -607,7 +607,7 @@ func TestMessageReadAndCursorPagination(t *testing.T) {
 
 	// 3. Test filter by recipient
 	reqFilter := httptest.NewRequest("GET", "/v1/messages?recipient=user3@example.com", nil)
-	reqFilter.Header.Set("X-User-ID", userID)
+	reqFilter.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqFilter.Header.Set("X-Tenant-ID", tenantID)
 	wFilter := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wFilter, reqFilter)

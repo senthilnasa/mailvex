@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -370,10 +372,33 @@ func (a *API) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	valid, err := crypto.VerifyPassword(req.Password, user.PasswordHash)
-	if err != nil || !valid {
+	if err != nil || !valid || (user.Status != "" && user.Status != "active") {
 		http.Error(w, `{"error":{"code":"unauthorized","message":"Invalid email or password"}}`, http.StatusUnauthorized)
 		return
 	}
+	// The old seeded password is published in the repository and docs: never accept it.
+	if req.Password == publishedDefaultPassword {
+		http.Error(w, `{"error":{"code":"default_password_blocked","message":"This account still has the published default password. Set a new one with POST /v1/auth/reset-admin (see docs/deployment.md)."}}`, http.StatusForbidden)
+		return
+	}
+
+	rawToken, tokenHash, err := crypto.GenerateSessionToken()
+	if err != nil {
+		http.Error(w, `{"error":{"code":"internal_error","message":"Could not start a session"}}`, http.StatusInternalServerError)
+		return
+	}
+	expiresAt := time.Now().UTC().Add(SessionLifetime)
+	if err := a.repo.CreateUserSession(r.Context(), &domain.UserSession{
+		UserID:    user.ID,
+		TokenHash: tokenHash,
+		IPAddress: r.RemoteAddr,
+		UserAgent: r.UserAgent(),
+		ExpiresAt: expiresAt,
+	}); err != nil {
+		http.Error(w, `{"error":{"code":"internal_error","message":"Could not start a session"}}`, http.StatusInternalServerError)
+		return
+	}
+	setSessionCookie(w, r, rawToken, expiresAt)
 
 	// Get tenants for user
 	tenants, _ := a.repo.ListTenantsForUser(r.Context(), user.ID)
@@ -394,12 +419,63 @@ func (a *API) LoginHandler(w http.ResponseWriter, r *http.Request) {
 			"is_platform_admin": user.IsPlatformAdmin,
 		},
 		"tenants": tenants,
+		// For scripts (Authorization: Bearer ...); the console uses the HttpOnly cookie instead.
+		"session_token":      rawToken,
+		"session_expires_at": expiresAt,
 	})
 }
 
+// SessionLifetime is how long a console sign-in lasts.
+const SessionLifetime = 12 * time.Hour
+
+// publishedDefaultPassword was the seeded admin password, public in the repository and docs.
+const publishedDefaultPassword = "Password123!"
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
+	maxAge := int(time.Until(expires).Seconds())
+	if value == "" {
+		maxAge = -1
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     middleware.SessionCookieName,
+		Value:    value,
+		Path:     "/",
+		Expires:  expires,
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// LogoutHandler ends the current console session.
+func (a *API) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if sess, ok := r.Context().Value(middleware.SessionKey).(*domain.UserSession); ok && sess != nil {
+		_ = a.repo.DeleteUserSession(r.Context(), sess.TokenHash)
+		_ = a.audit.Log(r.Context(), &domain.AuditLog{
+			ActorUserID:  &sess.UserID,
+			Action:       "auth.logout",
+			ResourceType: "user",
+			ResourceID:   sess.UserID,
+		})
+	}
+	setSessionCookie(w, r, "", time.Unix(0, 0))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ResetAdminHandler resets or seeds the platform administrator credentials
+//
+// It takes over the platform, so it needs the MVX_ADMIN_RESET_TOKEN set on the server, sent in
+// X-Admin-Reset-Token; with no token set the endpoint is off.
 func (a *API) ResetAdminHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+
+	want := os.Getenv("MVX_ADMIN_RESET_TOKEN")
+	got := r.Header.Get("X-Admin-Reset-Token")
+	if want == "" || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		http.Error(w, `{"error":{"code":"admin_reset_forbidden","message":"Admin reset needs MVX_ADMIN_RESET_TOKEN on the server and the same value in X-Admin-Reset-Token"}}`, http.StatusForbidden)
+		return
+	}
 
 	var req LoginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -408,8 +484,8 @@ func (a *API) ResetAdminHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-	if req.Email == "" || len(req.Password) < 8 {
-		http.Error(w, `{"error":{"code":"invalid_input","message":"Email required and password must be at least 8 characters"}}`, http.StatusBadRequest)
+	if req.Email == "" || len(req.Password) < 12 || req.Password == publishedDefaultPassword {
+		http.Error(w, `{"error":{"code":"invalid_input","message":"Email required and password must be at least 12 characters (and not the published default)"}}`, http.StatusBadRequest)
 		return
 	}
 
@@ -464,6 +540,8 @@ func (a *API) ResetAdminHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = a.repo.SetSetting(r.Context(), "setup_completed", "true")
+	// Anyone signed in with the old password is signed out.
+	_ = a.repo.DeleteUserSessionsForUser(r.Context(), user.ID)
 
 	_ = a.audit.Log(r.Context(), &domain.AuditLog{
 		ActorUserID:  &user.ID,

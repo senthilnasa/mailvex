@@ -281,6 +281,11 @@ type Repository interface {
 	UpdateSSOProvider(ctx context.Context, p *domain.SSOProvider) error
 	DeleteSSOProvider(ctx context.Context, id string) error
 
+	CreateUserSession(ctx context.Context, s *domain.UserSession) error
+	GetUserSessionByTokenHash(ctx context.Context, tokenHash string) (*domain.UserSession, error)
+	DeleteUserSession(ctx context.Context, tokenHash string) error
+	DeleteUserSessionsForUser(ctx context.Context, userID string) error
+
 	CreateImpersonationSession(ctx context.Context, s *domain.ImpersonationSession) error
 	GetActiveImpersonationSession(ctx context.Context, actorID, tenantID string) (*domain.ImpersonationSession, error)
 	EndImpersonationSession(ctx context.Context, id string) error
@@ -382,6 +387,7 @@ type MemoryRepository struct {
 	ssoProviders          map[string]*domain.SSOProvider
 	impersonationSessions []*domain.ImpersonationSession
 	complianceChecks      []*domain.ComplianceCheck
+	userSessions          map[string]*domain.UserSession // by token hash
 }
 
 func NewMemoryRepository() *MemoryRepository {
@@ -448,6 +454,7 @@ func NewMemoryRepository() *MemoryRepository {
 		ssoProviders:          make(map[string]*domain.SSOProvider),
 		impersonationSessions: make([]*domain.ImpersonationSession, 0),
 		complianceChecks:      make([]*domain.ComplianceCheck, 0),
+		userSessions:          make(map[string]*domain.UserSession),
 	}
 
 	// Seed default IP pool
@@ -589,6 +596,7 @@ type RepositorySnapshot struct {
 	SSOProviders          map[string]*persistedSSOProvider       `json:"sso_providers,omitempty"`
 	ImpersonationSessions []*domain.ImpersonationSession         `json:"impersonation_sessions,omitempty"`
 	ComplianceChecks      []*domain.ComplianceCheck              `json:"compliance_checks,omitempty"`
+	UserSessions          map[string]*domain.UserSession         `json:"user_sessions,omitempty"`
 }
 
 // NewPersistentMemoryRepository creates a MemoryRepository backed by directory storage
@@ -768,6 +776,7 @@ func (m *MemoryRepository) snapshotLocked() *RepositorySnapshot {
 		SSOProviders:          persistSSOProviders(m.ssoProviders),
 		ImpersonationSessions: m.impersonationSessions,
 		ComplianceChecks:      m.complianceChecks,
+		UserSessions:          m.userSessions,
 	}
 }
 
@@ -933,6 +942,9 @@ func (m *MemoryRepository) loadStateLocked() error {
 	}
 	if snap.ImpersonationSessions != nil { m.impersonationSessions = snap.ImpersonationSessions }
 	if snap.ComplianceChecks != nil { m.complianceChecks = snap.ComplianceChecks }
+	if snap.UserSessions != nil {
+		m.userSessions = snap.UserSessions
+	}
 
 	for _, key := range m.apiKeys {
 		m.apiKeyHashes[key.KeyHash] = key
@@ -4541,6 +4553,63 @@ func (r *MemoryRepository) DeleteSSOProvider(ctx context.Context, id string) err
 		return ErrNotFound
 	}
 	delete(r.ssoProviders, id)
+	return nil
+}
+
+func (r *MemoryRepository) CreateUserSession(ctx context.Context, s *domain.UserSession) error {
+	if s.TokenHash == "" || s.UserID == "" {
+		return errors.New("session needs a user and a token hash")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markDirtyLocked()
+
+	now := time.Now().UTC()
+	for hash, existing := range r.userSessions {
+		if now.After(existing.ExpiresAt) {
+			delete(r.userSessions, hash)
+		}
+	}
+	if s.ID == "" {
+		s.ID = crypto.NewULID(crypto.PrefixUserSession)
+	}
+	if s.CreatedAt.IsZero() {
+		s.CreatedAt = now
+	}
+	cp := *s
+	r.userSessions[s.TokenHash] = &cp
+	return nil
+}
+
+// GetUserSessionByTokenHash returns a live session; an unknown or expired one is an error.
+func (r *MemoryRepository) GetUserSessionByTokenHash(ctx context.Context, tokenHash string) (*domain.UserSession, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s, ok := r.userSessions[tokenHash]
+	if !ok || time.Now().UTC().After(s.ExpiresAt) {
+		return nil, errors.New("session not found or expired")
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (r *MemoryRepository) DeleteUserSession(ctx context.Context, tokenHash string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markDirtyLocked()
+	delete(r.userSessions, tokenHash)
+	return nil
+}
+
+func (r *MemoryRepository) DeleteUserSessionsForUser(ctx context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markDirtyLocked()
+	for hash, s := range r.userSessions {
+		if s.UserID == userID {
+			delete(r.userSessions, hash)
+		}
+	}
 	return nil
 }
 

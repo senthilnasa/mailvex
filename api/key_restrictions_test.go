@@ -12,7 +12,7 @@ func TestAPIKeyAllowedDomainsAreEnforced(t *testing.T) {
 	server, _, _, tenantID, userID := setupPhase4TestEnvironment(t)
 
 	create := httptest.NewRequest("POST", "/v1/api-keys", strings.NewReader(`{"name":"Other only","scopes":["send.email"],"allowed_domains":["other.com"]}`))
-	create.Header.Set("X-User-ID", userID)
+	create.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	create.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, create)

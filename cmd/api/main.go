@@ -190,7 +190,13 @@ func seedInitialState(ctx context.Context, repo repository.Repository, store sto
 		}
 	}
 
-	adminHash, _ := crypto.HashPassword("Password123!")
+	// The admin's password comes from ADMIN_PASSWORD (12+ characters). Without one the account gets
+	// a random password nobody knows: set it with POST /v1/auth/reset-admin (docs/deployment.md).
+	adminPass := os.Getenv("ADMIN_PASSWORD")
+	if len(adminPass) < 12 || adminPass == "Password123!" {
+		adminPass, _, _ = crypto.GenerateSessionToken()
+	}
+	adminHash, _ := crypto.HashPassword(adminPass)
 	adminUser := &domain.User{
 		ID:              "user_platform_admin",
 		OrganizationID:  orgID,

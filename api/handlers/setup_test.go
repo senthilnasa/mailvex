@@ -117,9 +117,26 @@ func TestResetAdminHandler(t *testing.T) {
 		"password": "NewSecretPassword123!",
 	}
 	body, _ := json.Marshal(payload)
-	req := httptest.NewRequest("POST", "/v1/auth/reset-admin", bytes.NewReader(body))
-	w := httptest.NewRecorder()
-	api.ResetAdminHandler(w, req)
+	reset := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/auth/reset-admin", bytes.NewReader(body))
+		if token != "" {
+			req.Header.Set("X-Admin-Reset-Token", token)
+		}
+		w := httptest.NewRecorder()
+		api.ResetAdminHandler(w, req)
+		return w
+	}
+
+	// Off unless the server has a reset token, and only with that token.
+	t.Setenv("MVX_ADMIN_RESET_TOKEN", "")
+	if w := reset("anything"); w.Code != http.StatusForbidden {
+		t.Fatalf("reset worked with no server token: %d", w.Code)
+	}
+	t.Setenv("MVX_ADMIN_RESET_TOKEN", "server-side-reset-token")
+	if w := reset("wrong"); w.Code != http.StatusForbidden {
+		t.Fatalf("reset worked with the wrong token: %d", w.Code)
+	}
+	w := reset("server-side-reset-token")
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())

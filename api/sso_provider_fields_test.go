@@ -11,12 +11,12 @@ import (
 	"testing"
 )
 
-func createSSOProvider(t *testing.T, ts *httptest.Server, userID, tenantID string, body map[string]any) (int, string) {
+func createSSOProvider(t *testing.T, srv *Server, ts *httptest.Server, userID, tenantID string, body map[string]any) (int, string) {
 	t.Helper()
 	b, _ := json.Marshal(body)
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/auth/sso/providers", bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -32,7 +32,7 @@ func TestSSOProviderKeepsSecretAndRefusesEnforce(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	code, body := createSSOProvider(t, ts, userID, tenantID, map[string]any{
+	code, body := createSSOProvider(t, srv, ts, userID, tenantID, map[string]any{
 		"org_id": orgID, "name": "Google", "provider_type": "oidc",
 		"issuer_url": "https://accounts.google.com", "client_id": "cid", "client_secret": "very-secret-value",
 	})
@@ -47,7 +47,7 @@ func TestSSOProviderKeepsSecretAndRefusesEnforce(t *testing.T) {
 		t.Fatalf("client secret not stored encrypted: %+v", providers)
 	}
 
-	code, body = createSSOProvider(t, ts, userID, tenantID, map[string]any{
+	code, body = createSSOProvider(t, srv, ts, userID, tenantID, map[string]any{
 		"org_id": orgID, "name": "Enforced", "provider_type": "oidc", "enforce_sso": true,
 	})
 	if code != http.StatusBadRequest || !strings.Contains(body, "enforce_sso_unavailable") {

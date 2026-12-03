@@ -52,7 +52,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 	body, _ := json.Marshal(addDomainReq)
 	req := httptest.NewRequest("POST", "/v1/domains", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -90,7 +90,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 
 	// 4. Verify Domain via API: POST /v1/domains/{id}/verify
 	req = httptest.NewRequest("POST", fmt.Sprintf("/v1/domains/%s/verify", domainID), nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -117,7 +117,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 
 	conflictReq := httptest.NewRequest("POST", "/v1/domains", bytes.NewReader(body))
 	conflictReq.Header.Set("Content-Type", "application/json")
-	conflictReq.Header.Set("X-User-ID", userID)
+	conflictReq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	conflictReq.Header.Set("X-Tenant-ID", tenant2ID)
 	conflictRec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(conflictRec, conflictReq)
@@ -129,7 +129,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 	// 6. Test Degraded Flow (§10.1): Simulate DNS failure and verify degraded status
 	stubResolver.TXTRecords["_mailvex-verify.acme-mail.com"] = []string{"mailvex-verify=invalid"}
 	req = httptest.NewRequest("POST", fmt.Sprintf("/v1/domains/%s/verify", domainID), nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -142,7 +142,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 
 	// 7. Test DKIM Rotation Flow (§10.5): POST /v1/domains/{id}/dkim/rotate
 	req = httptest.NewRequest("POST", fmt.Sprintf("/v1/domains/%s/dkim/rotate", domainID), nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -159,7 +159,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 	localBody, _ := json.Marshal(localReq)
 	req = httptest.NewRequest("POST", "/v1/domains", bytes.NewReader(localBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -183,7 +183,7 @@ func TestDomainsAndDNSLifecycle(t *testing.T) {
 	})
 
 	req = httptest.NewRequest("GET", "/v1/streams", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -235,7 +235,7 @@ func TestDomainVerification_NilDNSEngineSafe(t *testing.T) {
 
 	// Verify domain: POST /v1/domains/{id}/verify
 	req := httptest.NewRequest("POST", "/v1/domains/"+domID+"/verify", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -282,7 +282,7 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 
 	// GET /v1/domains/{id} should auto-generate token and all 6 DNS records
 	req := httptest.NewRequest("GET", "/v1/domains/"+domID, nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -336,7 +336,7 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 	stubResolver.CNAMERecords["bounce.crm.krea.edu.in"] = "bounce.mail.example.com"
 
 	vreq := httptest.NewRequest("POST", "/v1/domains/"+domID+"/verify", nil)
-	vreq.Header.Set("X-User-ID", userID)
+	vreq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	vreq.Header.Set("X-Tenant-ID", tenantID)
 	vw := httptest.NewRecorder()
 	server.Handler().ServeHTTP(vw, vreq)

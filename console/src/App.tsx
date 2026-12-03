@@ -775,6 +775,8 @@ export default function App() {
   const [loginError, setLoginError] = useState('')
 
   const handleSignOut = () => {
+    // Ends the session on the server too (the session cookie is HttpOnly).
+    fetch('/v1/auth/logout', { method: 'POST' }).catch(() => {})
     localStorage.removeItem('mvx_user')
     localStorage.removeItem('mvx_tenants')
     localStorage.removeItem('mvx_active_tenant')
@@ -796,11 +798,9 @@ export default function App() {
     const savedTenant = localStorage.getItem('mvx_active_tenant')
     if (savedUser) {
       try {
-        const parsedUser = JSON.parse(savedUser)
         const parsedTenant = savedTenant ? JSON.parse(savedTenant) : null
         fetch('/v1/auth/me', {
           headers: {
-            'X-User-ID': parsedUser.id,
             'X-Tenant-ID': parsedTenant?.id || 'tenant_default',
           },
         })
@@ -892,7 +892,6 @@ export default function App() {
     setAdminAuditLoading(true)
     try {
       const headers: Record<string, string> = {
-        'X-User-ID': user.id,
         'X-Tenant-ID': activeTenant?.id || 'tenant_default',
       }
       const res = await fetch('/v1/audit-logs', { headers })
@@ -917,7 +916,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant?.id || 'tenant_default',
         },
         body: JSON.stringify({
@@ -936,7 +934,6 @@ export default function App() {
       // Refresh tenants list
       const tRes = await fetch('/v1/tenants', {
         headers: {
-          'X-User-ID': user.id,
           'X-Tenant-ID': data.id,
         },
       })
@@ -956,7 +953,7 @@ export default function App() {
 
   const loadPhase11Data = async () => {
     if (!activeTenant || !user) return
-    const headers = { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id }
+    const headers = { 'X-Tenant-ID': activeTenant.id }
     try {
       const repRes = await fetch('/v1/reputation/overview', { headers })
       if (repRes.ok) setReputationOverview(await repRes.json())
@@ -1020,7 +1017,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ ip: testDNSBLIP.trim(), ip_address_id: 'ip_' + testDNSBLIP.trim() }),
@@ -1048,7 +1044,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -1079,7 +1074,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ force }),
@@ -1104,7 +1098,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ reason }),
@@ -1121,7 +1114,6 @@ export default function App() {
       const res = await fetch(`/v1/warmup/ips/${id}/resume`, {
         method: 'POST',
         headers: {
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
       })
@@ -1139,7 +1131,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -1171,7 +1162,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/rules/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase11Data()
@@ -1184,7 +1175,7 @@ export default function App() {
     try {
       const res = await fetch('/v1/alerts/evaluate', {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         setAlertsActionMsg('Alert evaluation completed.')
@@ -1199,7 +1190,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/incidents/${id}/acknowledge`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase11Data()
@@ -1212,7 +1203,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/incidents/${id}/resolve`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase11Data()
@@ -1228,7 +1219,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -1258,7 +1248,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/channels/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase11Data()
@@ -1271,7 +1261,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/channels/${id}/test`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         alert('Test notification dispatched successfully!')
@@ -1289,7 +1279,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/alerts/notifications/${id}/read`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase11Data()
@@ -1300,7 +1290,6 @@ export default function App() {
   const loadPhase12Data = async () => {
     if (!user) return
     const headers: Record<string, string> = {
-      'X-User-ID': user.id,
     }
     if (activeTenant) {
       headers['X-Tenant-ID'] = activeTenant.id
@@ -1341,7 +1330,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant?.id || '',
         },
         body: JSON.stringify({
@@ -1380,7 +1368,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/auth/sso/providers/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadPhase12Data()
@@ -1396,7 +1384,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant?.id || '',
         },
         body: JSON.stringify({
@@ -1435,7 +1422,6 @@ export default function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-User-ID': user.id,
             'X-Tenant-ID': impersonatedTenant?.id || '',
           },
           body: JSON.stringify({ session_id: impersonationSessionID }),
@@ -1460,7 +1446,7 @@ export default function App() {
     setComplianceLoading(true)
     try {
       const res = await fetch(`/v1/compliance/check?domain=${encodeURIComponent(domainName)}`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         const d = await res.json()
@@ -1485,7 +1471,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ ip_address: testFCrDNSIP.trim() }),
@@ -1508,7 +1493,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/inbound/routes', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1521,7 +1506,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/inbound/messages?limit=50', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1538,7 +1523,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -1572,7 +1556,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/inbound/routes/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadInboundRoutes()
@@ -1587,7 +1571,6 @@ export default function App() {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ is_active: !route.is_active }),
@@ -1606,7 +1589,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ address: testInboundAddress.trim() }),
@@ -1626,7 +1608,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/privacy/requests', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1639,7 +1621,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/retention', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1657,7 +1639,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'text/csv',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: importCSVText,
@@ -1684,7 +1665,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ email: privacyEmail.trim() }),
@@ -1712,7 +1692,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ email: privacyEmail.trim() }),
@@ -1739,7 +1718,6 @@ export default function App() {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify(retentionPolicy),
@@ -1764,7 +1742,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
       })
@@ -1784,7 +1761,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/webhooks', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1802,7 +1779,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -1832,7 +1808,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/webhooks/${id}/rotate-secret`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1851,7 +1827,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/webhooks/${id}/test`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1872,7 +1848,7 @@ export default function App() {
     setDeliveriesModalOpen(true)
     try {
       const res = await fetch(`/v1/webhooks/${ep.id}/deliveries`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -1887,7 +1863,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/webhooks/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadWebhooks()
@@ -1903,16 +1879,16 @@ export default function App() {
       const interval = analyticsRange === '30d' ? '1d' : '1h'
       const [overviewRes, providersRes, latencyRes, tsRes] = await Promise.all([
         fetch(`/v1/analytics/overview${q}`, {
-          headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+          headers: { 'X-Tenant-ID': activeTenant.id },
         }),
         fetch(`/v1/analytics/providers${q}`, {
-          headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+          headers: { 'X-Tenant-ID': activeTenant.id },
         }),
         fetch(`/v1/analytics/latency${q}`, {
-          headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+          headers: { 'X-Tenant-ID': activeTenant.id },
         }),
         fetch(`/v1/analytics/time-series?interval=${interval}&range=${analyticsRange}`, {
-          headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+          headers: { 'X-Tenant-ID': activeTenant.id },
         }),
       ])
 
@@ -1995,7 +1971,7 @@ export default function App() {
     try {
       const q = abuseStatusFilter ? `?status=${abuseStatusFilter}` : ''
       const res = await fetch(`/v1/abuse-reports${q}`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2008,7 +1984,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/reports/fbl', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2021,7 +1997,7 @@ export default function App() {
     if (!activeTenant || !user || domains.length === 0) return
     try {
       const res = await fetch(`/v1/reports/postmaster?domain_id=${domains[0].id}`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2039,7 +2015,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ notes }),
@@ -2059,7 +2034,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ notes }),
@@ -2074,7 +2048,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/domains', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2087,7 +2061,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/streams', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2100,7 +2074,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/api-keys', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2113,7 +2087,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/smtp-credentials', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2126,7 +2100,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/devices', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2144,7 +2118,7 @@ export default function App() {
       const cidrs = smtpNewAllowedCIDRs.split(',').map((s) => s.trim()).filter(Boolean)
       const res = await fetch('/v1/smtp-credentials', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': activeTenant.id },
         body: JSON.stringify({
           username: smtpNewUsername || undefined,
           rate_limit: Number(smtpNewRateLimit) || 100,
@@ -2177,7 +2151,7 @@ export default function App() {
       const addrs = devNewAllowedFrom.split(',').map((s) => s.trim()).filter(Boolean)
       const res = await fetch('/v1/devices', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': activeTenant.id },
         body: JSON.stringify({
           name: devNewName,
           type: devNewType,
@@ -2208,7 +2182,7 @@ export default function App() {
     try {
       const res = await fetch('/v1/trusted-networks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': activeTenant.id },
         body: JSON.stringify({ cidr: tnNewCIDR, description: tnNewDesc }),
       })
       const data = await res.json()
@@ -2247,7 +2221,7 @@ export default function App() {
       }
       const res = await fetch('/v1/email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': activeTenant.id },
         body: JSON.stringify(payload),
       })
       const data = await res.json()
@@ -2271,7 +2245,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/messages/${id}/retry`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         alert(`Message ${id} scheduled for retry.`)
@@ -2292,7 +2266,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/messages/${id}/cancel`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         alert(`Message ${id} cancelled.`)
@@ -2314,7 +2288,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/domains/${selectedDomain.id}/dkim/rotate`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2335,7 +2309,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/messages', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2348,7 +2322,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/templates', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2361,7 +2335,7 @@ export default function App() {
     if (!activeTenant || !user) return
     try {
       const res = await fetch('/v1/suppressions', {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2378,7 +2352,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -2403,7 +2376,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/suppressions/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadSuppressions()
@@ -2420,7 +2393,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -2450,7 +2422,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/api-keys/${id}`, {
         method: 'DELETE',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
         loadAPIKeys()
@@ -2465,7 +2437,7 @@ export default function App() {
     setInspectorOpen(true)
     try {
       const resMsg = await fetch(`/v1/messages/${msg.id}`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const dataMsg = await resMsg.json()
       if (resMsg.ok) {
@@ -2473,7 +2445,7 @@ export default function App() {
       }
 
       const resEvts = await fetch(`/v1/messages/${msg.id}/events`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const dataEvts = await resEvts.json()
       if (resEvts.ok) {
@@ -2481,7 +2453,7 @@ export default function App() {
       }
 
       const resBody = await fetch(`/v1/messages/${msg.id}/body`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const dataBody = await resBody.json()
       if (resBody.ok) {
@@ -2498,7 +2470,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({
@@ -2532,7 +2503,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ variables: vars }),
@@ -2553,7 +2523,7 @@ export default function App() {
     setSelectedDomain(dom)
     try {
       const res = await fetch(`/v1/domains/${dom.id}`, {
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {
@@ -2572,7 +2542,6 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-User-ID': user.id,
           'X-Tenant-ID': activeTenant.id,
         },
         body: JSON.stringify({ name: newDomainName, type: newDomainType }),
@@ -2602,7 +2571,7 @@ export default function App() {
     try {
       const res = await fetch(`/v1/domains/${selectedDomain.id}/verify`, {
         method: 'POST',
-        headers: { 'X-User-ID': user.id, 'X-Tenant-ID': activeTenant.id },
+        headers: { 'X-Tenant-ID': activeTenant.id },
       })
       const data = await res.json()
       if (res.ok) {

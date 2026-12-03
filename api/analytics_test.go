@@ -101,7 +101,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 
 	// 1. Test GET /v1/analytics/overview
 	reqOverview := httptest.NewRequest(http.MethodGet, "/v1/analytics/overview", nil)
-	reqOverview.Header.Set("X-User-ID", userID)
+	reqOverview.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqOverview.Header.Set("X-Tenant-ID", tenantID)
 	wOverview := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wOverview, reqOverview)
@@ -127,7 +127,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 
 	// 2. Test GET /v1/analytics/time-series
 	reqTS := httptest.NewRequest(http.MethodGet, "/v1/analytics/time-series?interval=1h", nil)
-	reqTS.Header.Set("X-User-ID", userID)
+	reqTS.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqTS.Header.Set("X-Tenant-ID", tenantID)
 	wTS := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wTS, reqTS)
@@ -144,7 +144,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 
 	// 3. Test GET /v1/analytics/providers
 	reqProv := httptest.NewRequest(http.MethodGet, "/v1/analytics/providers", nil)
-	reqProv.Header.Set("X-User-ID", userID)
+	reqProv.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqProv.Header.Set("X-Tenant-ID", tenantID)
 	wProv := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wProv, reqProv)
@@ -161,7 +161,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 
 	// 4. Test GET /v1/analytics/latency
 	reqLat := httptest.NewRequest(http.MethodGet, "/v1/analytics/latency", nil)
-	reqLat.Header.Set("X-User-ID", userID)
+	reqLat.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqLat.Header.Set("X-Tenant-ID", tenantID)
 	wLat := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wLat, reqLat)
@@ -178,7 +178,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 
 	// 5. Test POST /v1/analytics/export (CSV export)
 	reqExp := httptest.NewRequest(http.MethodPost, "/v1/analytics/export", strings.NewReader(`{"format":"csv"}`))
-	reqExp.Header.Set("X-User-ID", userID)
+	reqExp.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqExp.Header.Set("X-Tenant-ID", tenantID)
 	reqExp.Header.Set("Content-Type", "application/json")
 	wExp := httptest.NewRecorder()
@@ -197,7 +197,7 @@ func TestAnalyticsHTTPEndpoints(t *testing.T) {
 	// 6. Test GET /v1/analytics/exports/{id}/download
 	downloadPath := fmt.Sprintf("/v1/analytics/exports/%s/download", exp.ID)
 	reqDown := httptest.NewRequest(http.MethodGet, downloadPath, nil)
-	reqDown.Header.Set("X-User-ID", userID)
+	reqDown.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	reqDown.Header.Set("X-Tenant-ID", tenantID)
 	wDown := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wDown, reqDown)

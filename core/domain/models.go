@@ -881,6 +881,17 @@ type SSOProvider struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
+// UserSession is a signed-in console session. Only the SHA-256 of its token is kept.
+type UserSession struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	TokenHash string    `json:"token_hash"`
+	IPAddress string    `json:"ip_address"`
+	UserAgent string    `json:"user_agent"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type ImpersonationSession struct {
 	ID               string     `json:"id"`
 	ActorUserID      string     `json:"actor_user_id"`

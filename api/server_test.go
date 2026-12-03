@@ -109,7 +109,7 @@ func TestSetupWizardAndAuthFlow(t *testing.T) {
 
 	// Step 5: Test /v1/auth/me
 	req = httptest.NewRequest("GET", "/v1/auth/me", nil)
-	req.Header.Set("X-User-ID", adminUserID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, adminUserID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -125,7 +125,7 @@ func TestSetupWizardAndAuthFlow(t *testing.T) {
 	tenantBody, _ := json.Marshal(newTenantPayload)
 	req = httptest.NewRequest("POST", "/v1/tenants", bytes.NewReader(tenantBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", adminUserID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, adminUserID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -135,7 +135,7 @@ func TestSetupWizardAndAuthFlow(t *testing.T) {
 
 	// Step 7: Check audit logs recorded
 	req = httptest.NewRequest("GET", "/v1/audit-logs", nil)
-	req.Header.Set("X-User-ID", adminUserID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, adminUserID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 	if w.Code != http.StatusOK {

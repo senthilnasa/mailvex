@@ -236,10 +236,14 @@ For management scripts acting as administrative console users:
   ```json
   {
     "email": "admin@example.com",
-    "password": "Password123!"
+    "password": "<password>"
   }
   ```
-  Returns `200 OK` with user details and sets session cookie or provides `X-User-ID` header.
+  Returns `200 OK` with user details, sets the console's `mvx_session` cookie (HttpOnly,
+  SameSite=Strict, 12 hours) and returns `session_token` for scripts, sent as
+  `Authorization: Bearer mvx_sess_...`. A user ID alone (`X-User-ID`, `?user_id=`) does not sign in.
+  Changes sent with the cookie from another site are refused.
+- **Logout**: `POST /v1/auth/logout` ends the session.
 - **Me Endpoint**: `GET /v1/auth/me`
 
 ### 3.3 Multi-Tenancy & Platform Impersonation

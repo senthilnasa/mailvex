@@ -99,6 +99,7 @@ func (s *Server) setupRoutes() {
 	authMiddleware := middleware.RequireAuth(s.repo)
 
 	s.mux.Handle("GET /v1/auth/me", authMiddleware(http.HandlerFunc(apiHandler.MeHandler)))
+	s.mux.Handle("POST /v1/auth/logout", authMiddleware(http.HandlerFunc(apiHandler.LogoutHandler)))
 	s.mux.Handle("GET /v1/tenants", authMiddleware(http.HandlerFunc(apiHandler.ListTenantsHandler)))
 	s.mux.Handle("POST /v1/tenants", authMiddleware(
 		middleware.RequirePermission(s.repo, "tenants.write")(http.HandlerFunc(apiHandler.CreateTenantHandler)),

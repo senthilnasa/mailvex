@@ -89,9 +89,11 @@ func NewAllInOneSupervisor(repo repository.Repository, store storage.Storage, lo
 		adminEmail = "admin@example.com"
 	}
 	adminEmail = strings.ToLower(strings.TrimSpace(adminEmail))
+	// Without ADMIN_PASSWORD (12+ characters) the admin gets a random password nobody knows: set it
+	// with POST /v1/auth/reset-admin (docs/deployment.md). The old fixed default is public.
 	adminPass := os.Getenv("ADMIN_PASSWORD")
-	if adminPass == "" {
-		adminPass = "Password123!"
+	if len(adminPass) < 12 || adminPass == "Password123!" {
+		adminPass, _, _ = crypto.GenerateSessionToken()
 	}
 	orgID := "org_default"
 	_ = repo.CreateOrganization(context.Background(), &domain.Organization{

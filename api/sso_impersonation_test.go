@@ -58,7 +58,7 @@ func TestSSOEndpoints(t *testing.T) {
 	bodyBytes, _ := json.Marshal(createOIDCBody)
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/auth/sso/providers", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 
 	res, err := http.DefaultClient.Do(req)
@@ -78,7 +78,7 @@ func TestSSOEndpoints(t *testing.T) {
 
 	// 2. List SSO Providers
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/auth/sso/providers?org_id="+orgID, nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {
@@ -98,7 +98,7 @@ func TestSSOEndpoints(t *testing.T) {
 	bodyBytes, _ = json.Marshal(createSAMLBody)
 	req, _ = http.NewRequest("POST", ts.URL+"/v1/auth/sso/providers", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusCreated {
@@ -176,7 +176,7 @@ func TestPlatformAdminImpersonationEndpoints(t *testing.T) {
 	bodyBytes, _ := json.Marshal(impReqBody)
 	req, _ := http.NewRequest("POST", ts.URL+"/v1/admin/impersonate", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", "tenant_target")
 
 	res, err := http.DefaultClient.Do(req)
@@ -192,7 +192,7 @@ func TestPlatformAdminImpersonationEndpoints(t *testing.T) {
 
 	// 2. Perform Impersonated Request using X-Impersonate-Tenant-ID header
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/domains", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Impersonate-Tenant-ID", "tenant_target")
 	req.Header.Set("X-Impersonate-Reason", "Auditing active domains")
 	res, err = http.DefaultClient.Do(req)
@@ -205,7 +205,7 @@ func TestPlatformAdminImpersonationEndpoints(t *testing.T) {
 
 	// 3. List Impersonation Sessions
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/admin/impersonate/sessions", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", "tenant_target")
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {
@@ -219,7 +219,7 @@ func TestPlatformAdminImpersonationEndpoints(t *testing.T) {
 	bodyBytes, _ = json.Marshal(exitBody)
 	req, _ = http.NewRequest("POST", ts.URL+"/v1/admin/impersonate/exit", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", "tenant_target")
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {
@@ -242,7 +242,7 @@ func TestComplianceAndHealthEndpoints(t *testing.T) {
 
 	// 1. Compliance Check
 	req, _ := http.NewRequest("GET", ts.URL+"/v1/compliance/check?domain=example.com", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {
@@ -264,7 +264,7 @@ func TestComplianceAndHealthEndpoints(t *testing.T) {
 	bodyBytes, _ := json.Marshal(fcrdnsBody)
 	req, _ = http.NewRequest("POST", ts.URL+"/v1/health/fcrdns", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	res, err = http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != http.StatusOK {

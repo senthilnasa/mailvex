@@ -85,7 +85,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks", bytes.NewReader(createBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -106,7 +106,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 2. List Webhooks (GET /v1/webhooks)
 	req = httptest.NewRequest(http.MethodGet, "/v1/webhooks", nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -124,7 +124,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 3. Get Webhook (GET /v1/webhooks/{id})
 	req = httptest.NewRequest(http.MethodGet, "/v1/webhooks/"+endpointID, nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -141,7 +141,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPatch, "/v1/webhooks/"+endpointID, bytes.NewReader(updateBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -152,7 +152,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 5. Rotate Secret (POST /v1/webhooks/{id}/rotate-secret)
 	req = httptest.NewRequest(http.MethodPost, "/v1/webhooks/"+endpointID+"/rotate-secret", nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -171,7 +171,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 6. Test Ping (POST /v1/webhooks/{id}/test)
 	req = httptest.NewRequest(http.MethodPost, "/v1/webhooks/"+endpointID+"/test", nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -182,7 +182,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 7. List Deliveries (GET /v1/webhooks/{id}/deliveries)
 	req = httptest.NewRequest(http.MethodGet, "/v1/webhooks/"+endpointID+"/deliveries", nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -203,7 +203,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// 8. Delete Webhook (DELETE /v1/webhooks/{id})
 	req = httptest.NewRequest(http.MethodDelete, "/v1/webhooks/"+endpointID, nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 
@@ -214,7 +214,7 @@ func TestWebhookHTTPEndpoints(t *testing.T) {
 	// Verify deleted
 	req = httptest.NewRequest(http.MethodGet, "/v1/webhooks/"+endpointID, nil)
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	w = httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
 

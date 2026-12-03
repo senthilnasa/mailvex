@@ -55,7 +55,7 @@ func TestAPIAttachmentReachesTheReceivingServer(t *testing.T) {
 	_ = repo.CreateRelay(ctx, &domain.Relay{ID: "rel_sink", TenantID: &tid, Name: "sink", Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, TLSMode: "none", FromRewritePolicy: "preserve", IsActive: true, CreatedAt: time.Now().UTC()})
 
 	create := httptest.NewRequest("POST", "/v1/api-keys", strings.NewReader(`{"name":"crm","scopes":["send.email"]}`))
-	create.Header.Set("X-User-ID", userID)
+	create.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 	create.Header.Set("X-Tenant-ID", tenantID)
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, create)

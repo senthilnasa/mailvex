@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,7 +27,44 @@ const (
 	ImpersonatedTenantIDKey contextKey = "impersonated_tenant_id"
 	ImpersonatorUserIDKey   contextKey = "impersonator_user_id"
 	IsSupportRoleKey        contextKey = "is_support_role"
+	SessionKey              contextKey = "user_session"
 )
+
+// SessionCookieName is the console's session cookie (HttpOnly; the token itself never reaches JavaScript).
+const SessionCookieName = "mvx_session"
+
+// sessionToken finds a console session token: a "Bearer mvx_sess_..." header (scripts) or the
+// session cookie (the console). fromCookie says which, since only cookies need a cross-site check.
+func sessionToken(r *http.Request) (token string, fromCookie bool) {
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer "+crypto.SessionTokenPrefix) {
+		return strings.TrimPrefix(auth, "Bearer "), false
+	}
+	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
+		return c.Value, true
+	}
+	return "", false
+}
+
+// sameOriginRequest rejects changes sent from another site with the console's cookie (CSRF).
+// Browsers say where a request came from in Sec-Fetch-Site; older ones send Origin.
+func sameOriginRequest(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site == "same-origin" || site == "none"
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := r.Host
+	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
+		host = fwd
+	}
+	return strings.EqualFold(u.Host, host)
+}
 
 // RequestID adds a unique req_... identifier to each request context and response header
 func RequestID(next http.Handler) http.Handler {
@@ -152,23 +190,30 @@ func RequireAuth(repo repository.Repository) func(http.Handler) http.Handler {
 				}
 			}
 
-			// Fallback to User Session authentication (headers or query parameters for direct downloads)
-			userID := r.Header.Get("X-User-ID")
-			if userID == "" {
-				userID = r.URL.Query().Get("user_id")
-			}
-			if userID == "" {
+			// Otherwise a console session, issued at sign-in. A user ID on its own proves nothing.
+			token, fromCookie := sessionToken(r)
+			if token == "" {
 				http.Error(w, `{"error":{"code":"unauthorized","message":"Authentication required"}}`, http.StatusUnauthorized)
 				return
 			}
-
-			user, err := repo.GetUserByID(r.Context(), userID)
+			sess, err := repo.GetUserSessionByTokenHash(r.Context(), crypto.HashAPIKey(token))
 			if err != nil {
+				http.Error(w, `{"error":{"code":"unauthorized","message":"Session expired or signed out"}}`, http.StatusUnauthorized)
+				return
+			}
+			if fromCookie && !isReadOnlyMethod(r.Method) && !sameOriginRequest(r) {
+				http.Error(w, `{"error":{"code":"cross_site_request","message":"Request from another site refused"}}`, http.StatusForbidden)
+				return
+			}
+
+			user, err := repo.GetUserByID(r.Context(), sess.UserID)
+			if err != nil || (user.Status != "" && user.Status != "active") {
 				http.Error(w, `{"error":{"code":"unauthorized","message":"Invalid user session"}}`, http.StatusUnauthorized)
 				return
 			}
 
 			ctx := context.WithValue(r.Context(), UserKey, user)
+			ctx = context.WithValue(ctx, SessionKey, sess)
 
 			// Tenant context resolution
 			tenantID := r.Header.Get("X-Tenant-ID")

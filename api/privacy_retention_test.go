@@ -86,7 +86,7 @@ func TestSuppressionImportAndExportEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/suppressions/import", &buf)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -113,7 +113,7 @@ func TestSuppressionImportAndExportEndpoints(t *testing.T) {
 	// 2. Export Suppressions as CSV
 	exportReq := httptest.NewRequest(http.MethodGet, "/v1/suppressions/export?format=csv", nil)
 	exportReq.Header.Set("X-Tenant-ID", tenantID)
-	exportReq.Header.Set("X-User-ID", userID)
+	exportReq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wExp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wExp, exportReq)
@@ -183,7 +183,7 @@ func TestPrivacyErasureAndExportEndpoints(t *testing.T) {
 	reqExp := httptest.NewRequest(http.MethodPost, "/v1/privacy/export", bytes.NewReader(expPayload))
 	reqExp.Header.Set("Content-Type", "application/json")
 	reqExp.Header.Set("X-Tenant-ID", tenantID)
-	reqExp.Header.Set("X-User-ID", userID)
+	reqExp.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wExp := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wExp, reqExp)
@@ -206,7 +206,7 @@ func TestPrivacyErasureAndExportEndpoints(t *testing.T) {
 	reqErase := httptest.NewRequest(http.MethodPost, "/v1/privacy/erasure", bytes.NewReader(erasePayload))
 	reqErase.Header.Set("Content-Type", "application/json")
 	reqErase.Header.Set("X-Tenant-ID", tenantID)
-	reqErase.Header.Set("X-User-ID", userID)
+	reqErase.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wErase := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wErase, reqErase)
@@ -233,7 +233,7 @@ func TestPrivacyErasureAndExportEndpoints(t *testing.T) {
 	// 3. Test GET /v1/privacy/requests
 	reqList := httptest.NewRequest(http.MethodGet, "/v1/privacy/requests", nil)
 	reqList.Header.Set("X-Tenant-ID", tenantID)
-	reqList.Header.Set("X-User-ID", userID)
+	reqList.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wList := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wList, reqList)
@@ -257,7 +257,7 @@ func TestRetentionPolicyAndPurgeEndpoints(t *testing.T) {
 	// 1. GET /v1/retention
 	reqGet := httptest.NewRequest(http.MethodGet, "/v1/retention", nil)
 	reqGet.Header.Set("X-Tenant-ID", tenantID)
-	reqGet.Header.Set("X-User-ID", userID)
+	reqGet.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wGet := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wGet, reqGet)
@@ -282,7 +282,7 @@ func TestRetentionPolicyAndPurgeEndpoints(t *testing.T) {
 	reqPut := httptest.NewRequest(http.MethodPut, "/v1/retention", bytes.NewReader(putBytes))
 	reqPut.Header.Set("Content-Type", "application/json")
 	reqPut.Header.Set("X-Tenant-ID", tenantID)
-	reqPut.Header.Set("X-User-ID", userID)
+	reqPut.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wPut := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wPut, reqPut)
@@ -300,7 +300,7 @@ func TestRetentionPolicyAndPurgeEndpoints(t *testing.T) {
 	// 3. POST /v1/retention/purge
 	reqPurge := httptest.NewRequest(http.MethodPost, "/v1/retention/purge", nil)
 	reqPurge.Header.Set("X-Tenant-ID", tenantID)
-	reqPurge.Header.Set("X-User-ID", userID)
+	reqPurge.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wPurge := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wPurge, reqPurge)

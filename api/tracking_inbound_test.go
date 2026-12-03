@@ -179,7 +179,7 @@ func TestInboundRoutesHTTPEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/inbound/routes", bytes.NewReader(createBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", tenantID)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
@@ -201,7 +201,7 @@ func TestInboundRoutesHTTPEndpoints(t *testing.T) {
 	testReq := httptest.NewRequest(http.MethodPost, "/v1/inbound/routes/test", bytes.NewReader(testBody))
 	testReq.Header.Set("Content-Type", "application/json")
 	testReq.Header.Set("X-Tenant-ID", tenantID)
-	testReq.Header.Set("X-User-ID", userID)
+	testReq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wTest := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wTest, testReq)
@@ -222,7 +222,7 @@ func TestInboundRoutesHTTPEndpoints(t *testing.T) {
 	// 3. List Inbound Routes (GET /v1/inbound/routes)
 	listReq := httptest.NewRequest(http.MethodGet, "/v1/inbound/routes", nil)
 	listReq.Header.Set("X-Tenant-ID", tenantID)
-	listReq.Header.Set("X-User-ID", userID)
+	listReq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wList := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wList, listReq)
@@ -242,7 +242,7 @@ func TestInboundRoutesHTTPEndpoints(t *testing.T) {
 	// 4. Delete Inbound Route (DELETE /v1/inbound/routes/{id})
 	delReq := httptest.NewRequest(http.MethodDelete, "/v1/inbound/routes/"+createdRoute.ID, nil)
 	delReq.Header.Set("X-Tenant-ID", tenantID)
-	delReq.Header.Set("X-User-ID", userID)
+	delReq.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))
 
 	wDel := httptest.NewRecorder()
 	server.Handler().ServeHTTP(wDel, delReq)

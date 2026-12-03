@@ -50,6 +50,7 @@ const (
 	PrefixAlertNotif        = "anot_"
 	PrefixSSOProvider       = "sso_"
 	PrefixImpersonationSession = "imps_"
+	PrefixUserSession          = "usess_"
 	PrefixComplianceCheck   = "comp_"
 )
 

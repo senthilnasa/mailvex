@@ -68,7 +68,7 @@ func TestReputationAndDNSBLEndpoints(t *testing.T) {
 
 	// 1. GET /v1/reputation/overview
 	req, _ := http.NewRequest("GET", "/v1/reputation/overview", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -86,7 +86,7 @@ func TestReputationAndDNSBLEndpoints(t *testing.T) {
 
 	// 2. GET /v1/dnsbl/providers
 	req, _ = http.NewRequest("GET", "/v1/dnsbl/providers", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -107,7 +107,7 @@ func TestReputationAndDNSBLEndpoints(t *testing.T) {
 	}
 	checkBody, _ := json.Marshal(checkPayload)
 	req, _ = http.NewRequest("POST", "/v1/dnsbl/check", bytes.NewReader(checkBody))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -119,7 +119,7 @@ func TestReputationAndDNSBLEndpoints(t *testing.T) {
 
 	// 4. GET /v1/dnsbl/results
 	req, _ = http.NewRequest("GET", "/v1/dnsbl/results?ip_address_id=ip_1", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -140,7 +140,7 @@ func TestWarmupEndpoints(t *testing.T) {
 
 	// 1. GET /v1/warmup/plans
 	req, _ := http.NewRequest("GET", "/v1/warmup/plans", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -157,7 +157,7 @@ func TestWarmupEndpoints(t *testing.T) {
 	}
 	body, _ := json.Marshal(enrollPayload)
 	req, _ = http.NewRequest("POST", "/v1/warmup/ips", bytes.NewReader(body))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -175,7 +175,7 @@ func TestWarmupEndpoints(t *testing.T) {
 	// 3. POST /v1/warmup/ips/{id}/hold
 	holdBody, _ := json.Marshal(map[string]string{"reason": "Reputation dip"})
 	req, _ = http.NewRequest("POST", "/v1/warmup/ips/ip_warm_1/hold", bytes.NewReader(holdBody))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -187,7 +187,7 @@ func TestWarmupEndpoints(t *testing.T) {
 
 	// 4. POST /v1/warmup/ips/{id}/resume
 	req, _ = http.NewRequest("POST", "/v1/warmup/ips/ip_warm_1/resume", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -199,7 +199,7 @@ func TestWarmupEndpoints(t *testing.T) {
 	// 5. POST /v1/warmup/ips/{id}/advance
 	advBody, _ := json.Marshal(map[string]bool{"force": true})
 	req, _ = http.NewRequest("POST", "/v1/warmup/ips/ip_warm_1/advance", bytes.NewReader(advBody))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -226,7 +226,7 @@ func TestAlertsAndNotificationEndpoints(t *testing.T) {
 	}
 	chBody, _ := json.Marshal(chanPayload)
 	req, _ := http.NewRequest("POST", "/v1/alerts/channels", bytes.NewReader(chBody))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -250,7 +250,7 @@ func TestAlertsAndNotificationEndpoints(t *testing.T) {
 	}
 	ruleBody, _ := json.Marshal(rulePayload)
 	req, _ = http.NewRequest("POST", "/v1/alerts/rules", bytes.NewReader(ruleBody))
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -262,7 +262,7 @@ func TestAlertsAndNotificationEndpoints(t *testing.T) {
 
 	// 3. POST /v1/alerts/evaluate
 	req, _ = http.NewRequest("POST", "/v1/alerts/evaluate", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -273,7 +273,7 @@ func TestAlertsAndNotificationEndpoints(t *testing.T) {
 
 	// 4. GET /v1/alerts/notifications
 	req, _ = http.NewRequest("GET", "/v1/alerts/notifications", nil)
-	req.Header.Set("X-User-ID", userID)
+	req.Header.Set("Authorization", "Bearer "+sessionFor(t, srv, userID))
 	req.Header.Set("X-Tenant-ID", tenantID)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
