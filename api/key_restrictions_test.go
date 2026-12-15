@@ -6,10 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/senthilnasa/mailvex/core/domain"
 )
 
 func TestAPIKeyAllowedDomainsAreEnforced(t *testing.T) {
-	server, _, _, tenantID, userID := setupPhase4TestEnvironment(t)
+	server, repo, _, tenantID, userID := setupPhase4TestEnvironment(t)
+	// A key can only be limited to domains of its own tenant.
+	_ = repo.CreateDomain(t.Context(), &domain.Domain{ID: "dom_other", TenantID: tenantID, Name: "other.com", Type: "public", Status: "verified"})
 
 	create := httptest.NewRequest("POST", "/v1/api-keys", strings.NewReader(`{"name":"Other only","scopes":["send.email"],"allowed_domains":["other.com"]}`))
 	create.Header.Set("Authorization", "Bearer "+sessionFor(t, server, userID))

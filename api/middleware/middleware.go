@@ -182,6 +182,14 @@ func RequireAuth(repo repository.Repository) func(http.Handler) http.Handler {
 						}
 					}
 
+					// A key bound to a user stops working once that user is suspended or leaves the tenant.
+					if apiKey.UserID != nil && *apiKey.UserID != "" {
+						if _, err := APIKeyOwnerPermissions(r.Context(), repo, apiKey); err != nil {
+							http.Error(w, `{"error":{"code":"unauthorized","message":"The user this API key belongs to no longer has access to the tenant"}}`, http.StatusUnauthorized)
+							return
+						}
+					}
+
 					ctx := context.WithValue(r.Context(), APIKeyKey, apiKey)
 					ctx = context.WithValue(ctx, TenantIDKey, apiKey.TenantID)
 					ctx = context.WithValue(ctx, EnvironmentKey, apiKey.Environment)
@@ -304,6 +312,43 @@ func RequireAuth(repo repository.Repository) func(http.Handler) http.Handler {
 	}
 }
 
+// APIKeyOwnerPermissions returns the permissions of the user a key is bound to in the key's
+// tenant: nil for a platform admin (everything), an error when the user is gone, not active or
+// no longer a member.
+func APIKeyOwnerPermissions(ctx context.Context, repo repository.Repository, key *domain.APIKey) ([]string, error) {
+	if key.UserID == nil || *key.UserID == "" {
+		return nil, nil
+	}
+	user, err := repo.GetUserByID(ctx, *key.UserID)
+	if err != nil || user == nil || (user.Status != "" && user.Status != "active") {
+		return nil, fmt.Errorf("api key owner is not an active user")
+	}
+	if user.IsPlatformAdmin {
+		return nil, nil
+	}
+	mem, err := repo.GetTenantMembership(ctx, key.TenantID, user.ID)
+	if err != nil || mem == nil {
+		return nil, fmt.Errorf("api key owner is not a member of the tenant")
+	}
+	perms, err := repo.GetRolePermissions(ctx, mem.RoleID)
+	if err != nil {
+		return nil, err
+	}
+	if perms == nil {
+		perms = []string{}
+	}
+	return perms, nil
+}
+
+func hasPermission(perms []string, permission string) bool {
+	for _, p := range perms {
+		if p == permission || (permission == "messages.send" && p == "send.email") || (permission == "send.email" && p == "messages.send") {
+			return true
+		}
+	}
+	return false
+}
+
 // RequirePermission verifies the caller has the required permission / scope
 func RequirePermission(repo repository.Repository, permission string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -320,6 +365,14 @@ func RequirePermission(repo repository.Repository, permission string) func(http.
 				if !hasScope {
 					http.Error(w, `{"error":{"code":"forbidden","message":"API key lacks required scope"}}`, http.StatusForbidden)
 					return
+				}
+				// A user's key can do no more than the user: scope and role must both allow it.
+				if apiKey.UserID != nil && *apiKey.UserID != "" {
+					perms, err := APIKeyOwnerPermissions(r.Context(), repo, apiKey)
+					if err != nil || !(perms == nil || hasPermission(perms, permission)) {
+						http.Error(w, `{"error":{"code":"forbidden","message":"The user this API key belongs to lacks this permission"}}`, http.StatusForbidden)
+						return
+					}
 				}
 				next.ServeHTTP(w, r)
 				return

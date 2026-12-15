@@ -26,7 +26,7 @@ func setupTrackingInboundTestEnv(t *testing.T) (*Server, repository.Repository, 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	server := NewServer(repo, auditSvc, enc, logger)
 
-	trackSecret := []byte("mailvex-default-tracking-hmac-secret-key-32")
+	trackSecret := crypto.DeriveKey("tracking") // what the API verifies with
 	engine := tracking.NewTrackingEngine(trackSecret, repo)
 
 	ctx := context.Background()

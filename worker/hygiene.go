@@ -26,7 +26,12 @@ type HygieneParams struct {
 	UnsubscribeURL  *string
 	IsBroadcast     bool
 	CampaignTag     string
-	HMACSecret      []byte
+	// UnsubscribeSecret signs List-Unsubscribe tokens; empty means the platform's derived key,
+	// the same one the API's /u/ endpoint and the mailto handler verify with.
+	UnsubscribeSecret []byte
+	// PublicBaseURL is the public address of the API that serves /u/ (MVX_APP_URL). When empty
+	// the one-click link falls back to https://<PlatformHost>.
+	PublicBaseURL string
 }
 
 // SanitizeAndDecorateMIME applies header hygiene, adds required RFC headers, VERP Return-Path,
@@ -101,7 +106,7 @@ func SanitizeAndDecorateMIME(rawMIME []byte, params HygieneParams) ([]byte, erro
 	}
 	verp := params.VERPToken
 	if verp == "" {
-		verp = crypto.GenerateVERPToken(params.RecipientID, params.HMACSecret)
+		verp = crypto.GenerateVERPToken(params.RecipientID, nil)
 	}
 	returnPath := fmt.Sprintf("<bounce+%s@%s>", verp, bounceDom)
 	hdr.Set("Return-Path", returnPath)
@@ -113,9 +118,9 @@ func SanitizeAndDecorateMIME(rawMIME []byte, params HygieneParams) ([]byte, erro
 			platformHost = "mailvex.local"
 		}
 
-		secret := params.HMACSecret
+		secret := params.UnsubscribeSecret
 		if len(secret) == 0 {
-			secret = []byte("mailvex-unsubscribe-token-secret")
+			secret = crypto.DeriveKey("unsubscribe")
 		}
 
 		// Generate signed unsubscribe token: HMAC-SHA256(secret, recipient_id)
@@ -125,6 +130,9 @@ func SanitizeAndDecorateMIME(rawMIME []byte, params HygieneParams) ([]byte, erro
 		token := fmt.Sprintf("%s.%s", params.RecipientID, unsubSig)
 
 		unsubHTTP := fmt.Sprintf("https://%s/u/%s", platformHost, token)
+		if base := strings.TrimRight(params.PublicBaseURL, "/"); base != "" {
+			unsubHTTP = fmt.Sprintf("%s/u/%s", base, token)
+		}
 		if params.UnsubscribeURL != nil && *params.UnsubscribeURL != "" {
 			unsubHTTP = *params.UnsubscribeURL
 		}

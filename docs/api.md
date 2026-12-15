@@ -230,6 +230,21 @@ Example:
 Authorization: Bearer mvx_live_a89f30b2c1409f921df048bbef8001a1
 ```
 
+Creating a key (`POST /v1/api-keys`) can limit what it may do:
+```json
+{
+  "name": "CRM production",
+  "scopes": ["send.email", "messages.read"],
+  "allowed_domains": ["mail.mycompany.com"],
+  "user_id": "me"
+}
+```
+- `allowed_domains`: the key can only send from these domains of the tenant (empty: all of them).
+- `user_id`: the key belongs to that member (`"me"` for yourself). It stops working when the user is
+  suspended or leaves the tenant, and every request is also checked against the user's role. Leave it out
+  for a tenant-wide key. Creating a key for someone else needs the `users.write` permission.
+- `scopes` can only include permissions the creator has. `GET /v1/tenant/members` lists the tenant's users.
+
 ### 3.2 User Session & Console Authentication
 For management scripts acting as administrative console users:
 - **Login**: `POST /v1/auth/login`
@@ -563,6 +578,57 @@ Queries DNS nameservers to confirm ownership TXT record, DKIM public key, and SP
 ### 6.3 Rotate DKIM Key
 **Endpoint:** `POST /v1/domains/{id}/dkim/rotate`  
 Generates a new RSA 2048-bit key pair with next selector (e.g. `mvx2`), transitioning old key to `retiring` with zero downtime.
+
+### 6.4 Records a Domain Needs
+Every domain needs these records; `GET /v1/domains/{id}` lists them with their last check result.
+
+| Type | Name | Value | Purpose | Required |
+|---|---|---|---|---|
+| TXT | `_mailvex-verify.<domain>` | `mailvex-verify=<token>` | ownership | yes |
+| TXT | `<domain>` | `v=spf1 include:<MVX_SPF_HOST> -all` | spf | no |
+| TXT | `<selector>._domainkey.<domain>` | `v=DKIM1; k=rsa; p=<key>` | dkim | yes |
+| TXT | `_dmarc.<domain>` | `v=DMARC1; p=none; rua=...` | dmarc | no |
+| MX (10) | `bounce.<domain>` | `<platform host>` | bounce_mx | no |
+| TXT | `bounce.<domain>` | `v=spf1 include:<MVX_SPF_HOST> -all` | bounce_spf | no |
+| CNAME | `track.<domain>` | `track.<platform host>` | tracking | no |
+
+Once the two `bounce.<domain>` records verify, mail goes out with `Return-Path: bounce+<token>@bounce.<domain>`,
+so asynchronous bounces come back to Mailvex's port 25 and are matched to the recipient. Until then the
+sending domain itself is the Return-Path. (A `bounce.<domain>` CNAME to `bounce.<platform host>`, the older
+setup, is still accepted.)
+
+### 6.5 Domain Settings & Deletion
+- `PATCH /v1/domains/{id}`: `{"track_opens": true, "track_clicks": true}` sets the domain's tracking defaults.
+  They apply to mail submitted over SMTP and to API sends that leave `track_opens` / `track_clicks` out.
+  Tracking needs `MVX_TRACKING_URL` (or `MVX_APP_URL`) to be the public `https://` address of the API.
+- `DELETE /v1/domains/{id}` (permission `domains.delete`): removes the domain, its DKIM keys and records.
+
+### 6.6 Export, Import & Publish DNS Records
+- `GET /v1/domains/{id}/dns/export?format=bind|csv|json` downloads the records. `bind` is a zone file most
+  DNS providers import directly (Cloudflare: DNS → Records → Import and Export).
+- `POST /v1/domains/{id}/dns/import` checks an export of your current zone (BIND, CSV or JSON, sent as the
+  body or as `{"content": "..."}`) against the records above, without waiting for DNS. Each check is
+  `present`, `missing`, `mismatch` (with a `suggested_value`, e.g. your SPF record with Mailvex merged in) or
+  `conflict`; `ready` is true when the required records are all present.
+- `POST /v1/domains/{id}/dns/push` publishes the records to a DNS provider:
+  ```json
+  { "provider": "cloudflare", "api_token": "<token>", "dry_run": true }
+  ```
+  `provider` is `cloudflare` or `digitalocean`. A Cloudflare token needs *Zone · Zone · Read* and
+  *Zone · DNS · Edit* on the zone; a DigitalOcean token needs read and write access to Domains. The token is
+  used for that request only and never stored. An existing SPF record gets the include added (never a second SPF record),
+  an existing DMARC policy is kept, CNAMEs are created unproxied, and nothing is deleted. `dry_run` returns
+  the plan (`create`, `update`, `unchanged`, `skipped`) without changing anything. `purposes` (e.g.
+  `["dkim","bounce_mx"]`) limits the push to some records. `GET /v1/dns/providers` lists supported providers.
+
+### 6.7 DMARC Aggregate Reports
+The suggested DMARC record sends aggregate (`rua`) reports to `dmarc-reports@<platform host>`. Mailvex reads
+them (zip, gzip or XML) and files them under the reported domain.
+- `GET /v1/domains/{id}/dmarc-reports?limit=100` (permission `domains.read`) returns `data` (reports, newest
+  first, each with per-source `rows`), `totals` (`reports`, `messages`, `passed`, `failed`, `quarantined`,
+  `rejected`), `sources` (per source IP, most mail first) and `report_address`.
+  A message counts as passed when DKIM or SPF passed aligned (the DMARC result). A re-sent report replaces
+  the earlier copy.
 
 ---
 

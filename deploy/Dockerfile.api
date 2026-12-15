@@ -12,5 +12,5 @@ RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /mailvex-api /app/mailvex-api
 
-EXPOSE 8080
+EXPOSE 8080 25 587
 ENTRYPOINT ["/app/mailvex-api"]

@@ -300,8 +300,8 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 	}
 
 	records := getResp["dns_records"].([]any)
-	if len(records) != 6 {
-		t.Fatalf("expected 6 DNS records generated (4 TXT + 2 CNAME), got %d", len(records))
+	if len(records) != 7 {
+		t.Fatalf("expected 7 DNS records generated (5 TXT + bounce MX + track CNAME), got %d", len(records))
 	}
 
 	// Verify records contain valid mailvex-verify token and CNAMEs
@@ -319,7 +319,7 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 				t.Fatalf("expected 'mailvex-verify=%s', got '%s'", token, val)
 			}
 		}
-		if name == "bounce.crm.krea.edu.in" && rtype == "CNAME" {
+		if name == "bounce.crm.krea.edu.in" && rtype == "MX" && val == "mail.example.com" {
 			hasBounce = true
 		}
 		if name == "track.crm.krea.edu.in" && rtype == "CNAME" {
@@ -328,10 +328,11 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 	}
 
 	if !hasVerify || !hasBounce || !hasTrack {
-		t.Fatalf("expected verify TXT and bounce/track CNAME records, got records: %+v", records)
+		t.Fatalf("expected verify TXT, bounce MX and track CNAME records, got records: %+v", records)
 	}
 
-	// Test verify keeps all 6 records and reports proper status
+	// Test verify keeps all 7 records and reports proper status; the older CNAME bounce setup
+	// still counts as routing bounces here.
 	stubResolver.TXTRecords["_mailvex-verify.crm.krea.edu.in"] = []string{"mailvex-verify=" + token}
 	stubResolver.CNAMERecords["bounce.crm.krea.edu.in"] = "bounce.mail.example.com"
 
@@ -348,7 +349,13 @@ func TestDNSVerificationRecordsAndRepair(t *testing.T) {
 	var vResp map[string]any
 	_ = json.NewDecoder(vw.Body).Decode(&vResp)
 	vRecords := vResp["dns_results"].([]any)
-	if len(vRecords) != 6 {
-		t.Fatalf("expected 6 verified records returned, got %d", len(vRecords))
+	if len(vRecords) != 7 {
+		t.Fatalf("expected 7 verified records returned, got %d", len(vRecords))
+	}
+	for _, raw := range vRecords {
+		rec := raw.(map[string]any)
+		if rec["name"] == "bounce.crm.krea.edu.in" && rec["record_type"] == "MX" && rec["status"] != "pass" {
+			t.Fatalf("legacy bounce CNAME should pass the bounce check, got %+v", rec)
+		}
 	}
 }

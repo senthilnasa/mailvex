@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/senthilnasa/mailvex/core/crypto"
+	"github.com/senthilnasa/mailvex/core/dns"
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/mime"
 	"github.com/senthilnasa/mailvex/core/repository"
@@ -31,6 +32,10 @@ type WorkerConfig struct {
 	// TrackingBaseURL is the public address of the API that serves /o/ and /c/ (MVX_APP_URL).
 	// Open/click tracking is skipped while it is empty or points at localhost.
 	TrackingBaseURL string
+	// CustomTrackingDomains points open/click links at track.<sending domain> once its CNAME
+	// verified (MVX_TRACKING_CUSTOM_DOMAINS). It needs HTTPS for those names on the server, for
+	// example a proxy issuing certificates on demand (see /internal/tls/ask).
+	CustomTrackingDomains bool
 }
 
 type DeliveryWorker struct {
@@ -140,7 +145,7 @@ func (w *DeliveryWorker) applyTracking(ctx context.Context, msg *domain.Message,
 	if !msg.TrackOpens && !msg.TrackClicks {
 		return rawMIME
 	}
-	base := publicTrackingBase(w.cfg.TrackingBaseURL)
+	base := w.trackingBaseFor(ctx, msg)
 	if base == "" {
 		return rawMIME
 	}
@@ -155,6 +160,76 @@ func (w *DeliveryWorker) applyTracking(ctx context.Context, msg *domain.Message,
 		return rawMIME
 	}
 	return out
+}
+
+// trackingBaseFor is the address a message's open/click links point at: the platform's public
+// tracking URL, or the same URL on track.<sending domain> when custom tracking domains are on
+// and that host verified.
+func (w *DeliveryWorker) trackingBaseFor(ctx context.Context, msg *domain.Message) string {
+	base := publicTrackingBase(w.cfg.TrackingBaseURL)
+	if base == "" || !w.cfg.CustomTrackingDomains || msg.DomainID == "" {
+		return base
+	}
+	at := strings.LastIndex(msg.FromAddress, "@")
+	if at < 0 {
+		return base
+	}
+	sendingDomain := strings.ToLower(msg.FromAddress[at+1:])
+	records, err := w.repo.GetDNSRecords(ctx, msg.DomainID)
+	if err != nil || !dns.TrackingHostVerified(records, sendingDomain) {
+		return base
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	u.Host = "track." + sendingDomain
+	return strings.TrimRight(u.String(), "/")
+}
+
+// TrackingAvailable reports whether raw is a public http(s) address that open/click tracking
+// can point links at; tracking is skipped otherwise.
+func TrackingAvailable(raw string) bool { return publicTrackingBase(raw) != "" }
+
+// bounceHostFor picks the domain of the Return-Path (MAIL FROM). Bounces go to the MX of that
+// domain, so it must be one whose mail reaches Mailvex:
+//   - bounce.<sending domain>, once DNS verification found its MX (or legacy CNAME) pointing here
+//     and, for the MX form, its SPF record: the normal case, aligned with the From domain for DMARC;
+//   - MVX_BOUNCE_DOMAIN, when the operator set it to a subdomain of the sending domain;
+//   - otherwise the sending domain itself (bounces then reach Mailvex only if its MX does).
+func (w *DeliveryWorker) bounceHostFor(ctx context.Context, domainID, sendingDomain string) string {
+	if domainID != "" {
+		if records, err := w.repo.GetDNSRecords(ctx, domainID); err == nil && BounceDNSReady(records, sendingDomain) {
+			return "bounce." + sendingDomain
+		}
+	}
+	if b := w.cfg.BounceDomain; b != "" && !strings.HasSuffix(b, ".local") {
+		if strings.HasSuffix(b, "."+sendingDomain) || b == sendingDomain {
+			return b
+		}
+	}
+	return sendingDomain
+}
+
+// BounceDNSReady reports whether bounce.<domain> was verified to route mail to Mailvex: an MX
+// record plus its SPF TXT record, or a CNAME to bounce.<platform host> (which carries both).
+func BounceDNSReady(records []*domain.DNSRecord, sendingDomain string) bool {
+	name := strings.ToLower("bounce." + sendingDomain)
+	mxOK, spfOK, cnameOK := false, false, false
+	for _, r := range records {
+		if r == nil || strings.ToLower(strings.TrimSuffix(r.Name, ".")) != name || r.Status != "pass" {
+			continue
+		}
+		switch strings.ToUpper(r.RecordType) {
+		case "MX":
+			mxOK = true
+		case "TXT", "SPF":
+			spfOK = true
+		case "CNAME":
+			cnameOK = true
+		}
+	}
+	return cnameOK || (mxOK && spfOK)
 }
 
 // publicTrackingBase returns the tracking base URL, or "" when it is not an absolute http(s) URL
@@ -309,12 +384,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 		streamName = stream.Name
 	}
 
-	bounceHost := domainName
-	if w.cfg.BounceDomain != "" && !strings.HasSuffix(w.cfg.BounceDomain, ".local") {
-		if strings.HasSuffix(w.cfg.BounceDomain, "."+domainName) || w.cfg.BounceDomain == domainName {
-			bounceHost = w.cfg.BounceDomain
-		}
-	}
+	bounceHost := w.bounceHostFor(ctx, msg.DomainID, domainName)
 	returnPath := fmt.Sprintf("bounce+%s@%s", verpToken, bounceHost)
 
 	ehloHost := w.cfg.PlatformHost
@@ -334,6 +404,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 		IsBroadcast:   isBroadcastStream(stream, streamName, msg),
 		CampaignTag:   "default",
 	}
+	hygieneParams.PublicBaseURL = publicTrackingBase(w.cfg.TrackingBaseURL)
 	if msg.UnsubscribeURL != nil && *msg.UnsubscribeURL != "" {
 		hygieneParams.UnsubscribeURL = msg.UnsubscribeURL
 	}

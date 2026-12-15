@@ -18,7 +18,12 @@ type Config struct {
 	AppPort    int
 	AppURL     string
 	ConsoleURL string
-	DataDir    string
+	// TrackingURL is the public address of the API used in open/click and unsubscribe links
+	// (MVX_TRACKING_URL). Defaults to AppURL.
+	TrackingURL string
+	// TrackingCustomDomains sends open/click links via track.<sending domain> once verified.
+	TrackingCustomDomains bool
+	DataDir               string
 
 	MasterKey   []byte
 	KEKProvider string
@@ -78,6 +83,9 @@ func Load() (*Config, error) {
 		LogFormat:          getEnv("MVX_LOG_FORMAT", "json"),
 		LogRedactEmail:     getEnvBool("MVX_LOG_REDACT_EMAIL", true),
 	}
+
+	cfg.TrackingURL = getEnv("MVX_TRACKING_URL", cfg.AppURL)
+	cfg.TrackingCustomDomains = getEnvBool("MVX_TRACKING_CUSTOM_DOMAINS", false)
 
 	masterKey, err := parseMasterKey(cfg.AppEnv)
 	if err != nil {

@@ -95,12 +95,24 @@ type CheckResult struct {
 	RecordType    string
 	Name          string
 	ExpectedValue string
+	Priority      int
 	ObservedValue string
 	Status        string // pass, warning, fail
 	ErrorMessage  string
 }
 
-// VerifyDomain verifies ownership, SPF, DKIM, DMARC, and bounce records for a domain
+func isLocalDomain(dom *domain.Domain) bool {
+	n := strings.ToLower(dom.Name)
+	return dom.Type == "local" || strings.HasSuffix(n, ".local") || strings.HasSuffix(n, ".lan") ||
+		strings.HasSuffix(n, ".internal") || strings.HasSuffix(n, ".test")
+}
+
+func normHost(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+// VerifyDomain checks each record of RequiredRecords against DNS. It reports whether every
+// required record (ownership, DKIM) passed; the others only warn when missing.
 func (e *Engine) VerifyDomain(ctx context.Context, dom *domain.Domain, dkim *domain.DKIMKey, platformHost string) ([]CheckResult, bool) {
 	if e == nil {
 		e = NewEngine(NewSystemResolver())
@@ -112,264 +124,115 @@ func (e *Engine) VerifyDomain(ctx context.Context, dom *domain.Domain, dkim *dom
 		return nil, false
 	}
 
-	// For local domains (homelab, test, internal LAN), bypass public DNS requirements
-	lowerName := strings.ToLower(dom.Name)
-	if dom.Type == "local" || strings.HasSuffix(lowerName, ".local") || strings.HasSuffix(lowerName, ".lan") || strings.HasSuffix(lowerName, ".internal") || strings.HasSuffix(lowerName, ".test") {
-		results := []CheckResult{
-			{
-				RecordType:    "TXT",
-				Name:          fmt.Sprintf("_mailvex-verify.%s", dom.Name),
-				ExpectedValue: fmt.Sprintf("mailvex-verify=%s", dom.OwnershipToken),
-				ObservedValue: fmt.Sprintf("mailvex-verify=%s", dom.OwnershipToken),
-				Status:        "pass",
-			},
+	expected := RequiredRecords(dom, dkim, platformHost)
+
+	// Local domains (homelab, test, internal LAN) have no public DNS to check.
+	if isLocalDomain(dom) {
+		results := make([]CheckResult, 0, len(expected))
+		for _, rec := range expected {
+			results = append(results, CheckResult{
+				RecordType: rec.Type, Name: rec.Name, ExpectedValue: rec.Value, Priority: rec.Priority,
+				ObservedValue: "local-domain-bypass", Status: "pass",
+			})
 		}
-		dkimSelector := "mvx"
-		dkimPub := ""
-		if dkim != nil {
-			if dkim.Selector != "" {
-				dkimSelector = dkim.Selector
-			}
-			dkimPub = dkim.PublicKey
-		}
-		results = append(results, CheckResult{
-			RecordType:    "TXT",
-			Name:          fmt.Sprintf("%s._domainkey.%s", dkimSelector, dom.Name),
-			ExpectedValue: fmt.Sprintf("v=DKIM1; k=rsa; p=%s", dkimPub),
-			ObservedValue: fmt.Sprintf("v=DKIM1; k=rsa; p=%s", dkimPub),
-			Status:        "pass",
-		})
-		results = append(results, CheckResult{
-			RecordType:    "SPF",
-			Name:          dom.Name,
-			ExpectedValue: ExpectedSPF(SPFHost(platformHost)),
-			ObservedValue: "local-domain-bypass",
-			Status:        "pass",
-		})
-		results = append(results, CheckResult{
-			RecordType:    "DMARC",
-			Name:          fmt.Sprintf("_dmarc.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("v=DMARC1; p=none; rua=mailto:dmarc-reports@%s", platformHost),
-			ObservedValue: "local-domain-bypass",
-			Status:        "pass",
-		})
-		results = append(results, CheckResult{
-			RecordType:    "CNAME",
-			Name:          fmt.Sprintf("bounce.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("bounce.%s", platformHost),
-			ObservedValue: "local-domain-bypass",
-			Status:        "pass",
-		})
-		results = append(results, CheckResult{
-			RecordType:    "CNAME",
-			Name:          fmt.Sprintf("track.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("track.%s", platformHost),
-			ObservedValue: "local-domain-bypass",
-			Status:        "pass",
-		})
 		return results, true
 	}
 
-	var results []CheckResult
 	allPassed := true
-
-	// 1. Ownership TXT verification
-	verifyHost := fmt.Sprintf("_mailvex-verify.%s", dom.Name)
-	expectedOwnership := fmt.Sprintf("mailvex-verify=%s", dom.OwnershipToken)
-	ownershipResult := CheckResult{
-		RecordType:    "TXT",
-		Name:          verifyHost,
-		ExpectedValue: expectedOwnership,
-	}
-
-	txts, err := e.resolver.LookupTXT(ctx, verifyHost)
-	if err != nil {
-		ownershipResult.Status = "fail"
-		ownershipResult.ErrorMessage = fmt.Sprintf("No TXT record found at %s", verifyHost)
-		allPassed = false
-	} else {
-		found := false
-		var observed []string
-		for _, t := range txts {
-			observed = append(observed, t)
-			if strings.TrimSpace(t) == expectedOwnership {
-				found = true
+	results := make([]CheckResult, 0, len(expected))
+	for _, rec := range expected {
+		res := CheckResult{RecordType: rec.Type, Name: rec.Name, ExpectedValue: rec.Value, Priority: rec.Priority}
+		switch rec.Purpose {
+		case PurposeOwnership:
+			e.checkTXT(ctx, &res, func(t string) bool { return strings.TrimSpace(t) == rec.Value }, "fail",
+				fmt.Sprintf("No TXT record found at %s", rec.Name), fmt.Sprintf("Expected '%s'", rec.Value))
+		case PurposeDKIM:
+			if dkim == nil || dkim.PublicKey == "" {
+				res.Status, res.ErrorMessage = "fail", "No active DKIM key found for domain"
 				break
 			}
+			e.checkTXT(ctx, &res, func(t string) bool { return strings.Contains(strings.ReplaceAll(t, " ", ""), dkim.PublicKey) }, "fail",
+				fmt.Sprintf("No DKIM record found at %s", rec.Name), "DKIM public key does not match")
+		case PurposeSPF, PurposeBounceSPF:
+			include := SPFHost(platformHost)
+			e.checkTXT(ctx, &res, func(t string) bool { return strings.HasPrefix(t, "v=spf1") && spfIncludes(t, include) }, "warning",
+				"No SPF record found (recommended for deliverability)",
+				fmt.Sprintf("SPF record does not include %s; mail may fail SPF unless it lists the sending IPs directly", include))
+		case PurposeDMARC:
+			e.checkTXT(ctx, &res, func(t string) bool { return strings.HasPrefix(t, "v=DMARC1") }, "warning",
+				"No DMARC record found", "No record starting with v=DMARC1 found")
+		case PurposeBounceMX:
+			e.checkBounceMX(ctx, &res, platformHost)
+		case PurposeTracking:
+			e.checkCNAME(ctx, &res)
 		}
-		ownershipResult.ObservedValue = strings.Join(observed, ", ")
-		if found {
-			ownershipResult.Status = "pass"
-		} else {
-			ownershipResult.Status = "fail"
-			ownershipResult.ErrorMessage = fmt.Sprintf("Expected '%s', got '%s'", expectedOwnership, ownershipResult.ObservedValue)
+		if rec.Required && res.Status != "pass" {
 			allPassed = false
 		}
+		results = append(results, res)
 	}
-	results = append(results, ownershipResult)
-
-	// 2. DKIM verification
-	dkimSelector := "mvx"
-	dkimPub := ""
-	if dkim != nil {
-		if dkim.Selector != "" {
-			dkimSelector = dkim.Selector
-		}
-		dkimPub = dkim.PublicKey
-	}
-	dkimHost := fmt.Sprintf("%s._domainkey.%s", dkimSelector, dom.Name)
-	expectedDKIM := fmt.Sprintf("v=DKIM1; k=rsa; p=%s", dkimPub)
-	dkimResult := CheckResult{
-		RecordType:    "TXT",
-		Name:          dkimHost,
-		ExpectedValue: expectedDKIM,
-	}
-
-	if dkim == nil || dkim.PublicKey == "" {
-		dkimResult.Status = "fail"
-		dkimResult.ErrorMessage = "No active DKIM key found for domain"
-		allPassed = false
-	} else {
-		dtxts, err := e.resolver.LookupTXT(ctx, dkimHost)
-		if err != nil {
-			dkimResult.Status = "fail"
-			dkimResult.ErrorMessage = fmt.Sprintf("No DKIM record found at %s", dkimHost)
-			allPassed = false
-		} else {
-			found := false
-			var observed []string
-			for _, t := range dtxts {
-				observed = append(observed, t)
-				if strings.Contains(t, dkim.PublicKey) {
-					found = true
-					break
-				}
-			}
-			dkimResult.ObservedValue = strings.Join(observed, ", ")
-			if found {
-				dkimResult.Status = "pass"
-			} else {
-				dkimResult.Status = "fail"
-				dkimResult.ErrorMessage = "DKIM public key does not match"
-				allPassed = false
-			}
-		}
-	}
-	results = append(results, dkimResult)
-
-	// 3. SPF check (Optional / Health warning)
-	spfHost := dom.Name
-	spfInclude := SPFHost(platformHost)
-	expectedSPF := ExpectedSPF(spfInclude)
-	spfResult := CheckResult{
-		RecordType:    "TXT",
-		Name:          spfHost,
-		ExpectedValue: expectedSPF,
-	}
-	stxts, err := e.resolver.LookupTXT(ctx, spfHost)
-	if err != nil {
-		spfResult.Status = "warning"
-		spfResult.ErrorMessage = "No SPF record found (recommended for deliverability)"
-	} else {
-		hasSPF := false
-		for _, t := range stxts {
-			if strings.HasPrefix(t, "v=spf1") {
-				hasSPF = true
-				spfResult.ObservedValue = t
-				break
-			}
-		}
-		if hasSPF && spfIncludes(spfResult.ObservedValue, spfInclude) {
-			spfResult.Status = "pass"
-		} else if hasSPF {
-			spfResult.Status = "warning"
-			spfResult.ErrorMessage = fmt.Sprintf("SPF record does not include %s; mail may fail SPF unless it lists the sending IPs directly", spfInclude)
-		} else {
-			spfResult.Status = "warning"
-			spfResult.ErrorMessage = "No SPF record starting with v=spf1 found"
-		}
-	}
-	results = append(results, spfResult)
-
-	// 4. DMARC check
-	dmarcHost := fmt.Sprintf("_dmarc.%s", dom.Name)
-	expectedDMARC := fmt.Sprintf("v=DMARC1; p=none; rua=mailto:dmarc-reports@%s", platformHost)
-	dmarcResult := CheckResult{
-		RecordType:    "TXT",
-		Name:          dmarcHost,
-		ExpectedValue: expectedDMARC,
-	}
-	dtxts, err := e.resolver.LookupTXT(ctx, dmarcHost)
-	if err != nil {
-		dmarcResult.Status = "warning"
-		dmarcResult.ErrorMessage = "No DMARC record found"
-	} else {
-		hasDMARC := false
-		for _, t := range dtxts {
-			if strings.HasPrefix(t, "v=DMARC1") {
-				hasDMARC = true
-				dmarcResult.ObservedValue = t
-				break
-			}
-		}
-		if hasDMARC {
-			dmarcResult.Status = "pass"
-		} else {
-			dmarcResult.Status = "warning"
-			dmarcResult.ErrorMessage = "No record starting with v=DMARC1 found"
-		}
-	}
-	results = append(results, dmarcResult)
-
-	// 5. Bounce CNAME check
-	bounceHost := fmt.Sprintf("bounce.%s", dom.Name)
-	expectedBounce := fmt.Sprintf("bounce.%s", platformHost)
-	bounceResult := CheckResult{
-		RecordType:    "CNAME",
-		Name:          bounceHost,
-		ExpectedValue: expectedBounce,
-	}
-	cname, err := e.resolver.LookupCNAME(ctx, bounceHost)
-	if err != nil {
-		bounceResult.Status = "warning"
-		bounceResult.ErrorMessage = fmt.Sprintf("No CNAME record found at %s", bounceHost)
-	} else {
-		cleanCname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cname)), ".")
-		bounceResult.ObservedValue = cleanCname
-		if cleanCname == strings.ToLower(expectedBounce) {
-			bounceResult.Status = "pass"
-		} else {
-			bounceResult.Status = "warning"
-			bounceResult.ErrorMessage = fmt.Sprintf("Expected CNAME '%s', got '%s'", expectedBounce, cleanCname)
-		}
-	}
-	results = append(results, bounceResult)
-
-	// 6. Track CNAME check
-	trackHost := fmt.Sprintf("track.%s", dom.Name)
-	expectedTrack := fmt.Sprintf("track.%s", platformHost)
-	trackResult := CheckResult{
-		RecordType:    "CNAME",
-		Name:          trackHost,
-		ExpectedValue: expectedTrack,
-	}
-	tcname, err := e.resolver.LookupCNAME(ctx, trackHost)
-	if err != nil {
-		trackResult.Status = "warning"
-		trackResult.ErrorMessage = fmt.Sprintf("No CNAME record found at %s", trackHost)
-	} else {
-		cleanTrack := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(tcname)), ".")
-		trackResult.ObservedValue = cleanTrack
-		if cleanTrack == strings.ToLower(expectedTrack) {
-			trackResult.Status = "pass"
-		} else {
-			trackResult.Status = "warning"
-			trackResult.ErrorMessage = fmt.Sprintf("Expected CNAME '%s', got '%s'", expectedTrack, cleanTrack)
-		}
-	}
-	results = append(results, trackResult)
-
 	return results, allPassed
+}
+
+// checkTXT looks up res.Name and passes when one TXT string satisfies ok. With no record at all
+// it reports missingMsg; with records but none matching, mismatchMsg. Both at level failStatus.
+func (e *Engine) checkTXT(ctx context.Context, res *CheckResult, ok func(string) bool, failStatus, missingMsg, mismatchMsg string) {
+	txts, err := e.resolver.LookupTXT(ctx, res.Name)
+	if err != nil || len(txts) == 0 {
+		res.Status, res.ErrorMessage = failStatus, missingMsg
+		return
+	}
+	res.ObservedValue = strings.Join(txts, ", ")
+	for _, t := range txts {
+		if ok(t) {
+			res.ObservedValue = t
+			res.Status = "pass"
+			return
+		}
+	}
+	res.Status, res.ErrorMessage = failStatus, mismatchMsg
+}
+
+func (e *Engine) checkCNAME(ctx context.Context, res *CheckResult) {
+	cname, err := e.resolver.LookupCNAME(ctx, res.Name)
+	if err != nil || normHost(cname) == "" || normHost(cname) == normHost(res.Name) {
+		res.Status, res.ErrorMessage = "warning", fmt.Sprintf("No CNAME record found at %s", res.Name)
+		return
+	}
+	res.ObservedValue = normHost(cname)
+	if res.ObservedValue == normHost(res.ExpectedValue) {
+		res.Status = "pass"
+		return
+	}
+	res.Status, res.ErrorMessage = "warning", fmt.Sprintf("Expected CNAME '%s', got '%s'", res.ExpectedValue, res.ObservedValue)
+}
+
+// checkBounceMX passes when bounce.<domain> has an MX pointing at the platform host, or (the
+// older setup) is a CNAME to bounce.<platform host>, which carries its own MX and SPF.
+func (e *Engine) checkBounceMX(ctx context.Context, res *CheckResult, platformHost string) {
+	if mxs, err := e.resolver.LookupMX(ctx, res.Name); err == nil && len(mxs) > 0 {
+		var hosts []string
+		for _, mx := range mxs {
+			hosts = append(hosts, normHost(mx.Host))
+			if normHost(mx.Host) == normHost(platformHost) {
+				res.ObservedValue = normHost(mx.Host)
+				res.Status = "pass"
+				return
+			}
+		}
+		res.ObservedValue = strings.Join(hosts, ", ")
+	}
+	if cname, err := e.resolver.LookupCNAME(ctx, res.Name); err == nil && normHost(cname) == normHost(BounceHost(platformHost)) {
+		res.ObservedValue = "CNAME " + normHost(cname)
+		res.Status = "pass"
+		return
+	}
+	res.Status = "warning"
+	if res.ObservedValue != "" {
+		res.ErrorMessage = fmt.Sprintf("MX of %s is %s, not %s: bounces will not reach Mailvex", res.Name, res.ObservedValue, platformHost)
+	} else {
+		res.ErrorMessage = fmt.Sprintf("No MX record at %s: bounces will not reach Mailvex and the domain's own address is used as Return-Path", res.Name)
+	}
 }
 
 // CheckDegradedStatus assesses if a previously verified domain should transition to degraded or suspended

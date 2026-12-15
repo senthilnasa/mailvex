@@ -31,16 +31,19 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # Stage 3: Final minimal runtime
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata curl && \
+RUN apk add --no-cache ca-certificates tzdata curl libcap && \
     addgroup -S mailvex && adduser -S mailvex -G mailvex && \
     mkdir -p /var/lib/mailvex && chown -R mailvex:mailvex /var/lib/mailvex
 
 COPY --from=builder /bin/mailvex-api /usr/local/bin/mailvex-api
 COPY --from=frontend-builder /web/dist /var/www/mailvex
 
+# The SMTP edge listens on 25 (inbound MX: bounces, complaints, inbound mail) and 587 (submission).
+RUN setcap 'cap_net_bind_service=+ep' /usr/local/bin/mailvex-api
+
 USER mailvex
 
-EXPOSE 8080
+EXPOSE 8080 25 587
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1

@@ -1,3 +1,7 @@
+# The API container also runs the delivery worker, the SMTP edge (25, 587) and webhooks: there is
+# no separate worker service, because Mailvex's state lives in the API process (saved under
+# /var/lib/mailvex). MariaDB and Redis are started for the planned shared storage and are not
+# used yet.
 services:
   api:
     image: mailvex/mailvex-api:latest
@@ -8,6 +12,8 @@ services:
     restart: always
     ports:
       - "${MVX_APP_PORT:-8080}:8080"
+      - "25:25"     # Inbound MX: bounces (bounce.<domain>), complaints, inbound routes
+      - "587:587"   # Authenticated SMTP submission
     env_file:
       - path: ../../.env
         required: false
@@ -24,6 +30,11 @@ services:
       - mailvex_data:/var/lib/mailvex
     depends_on:
       mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mariadb:
         condition: service_healthy
       redis:
         condition: service_healthy

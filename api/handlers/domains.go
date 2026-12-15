@@ -157,73 +157,47 @@ func (a *API) GetPlatformHost() string {
 	return "mail.example.com"
 }
 
-// GenerateDefaultDNSRecords creates default 6 DNS records for domain ownership, SPF, DKIM, DMARC, bounce, and tracking
+// GenerateDefaultDNSRecords lists the records a domain should publish (dns.RequiredRecords) as
+// pending DNS record rows.
 func (a *API) GenerateDefaultDNSRecords(dom *domain.Domain, dkim *domain.DKIMKey, platformHost string) []*domain.DNSRecord {
 	now := time.Now().UTC()
-	dkimPub := ""
-	dkimSelector := "mvx"
-	if dkim != nil {
-		dkimPub = dkim.PublicKey
-		if dkim.Selector != "" {
-			dkimSelector = dkim.Selector
+	var out []*domain.DNSRecord
+	for _, rec := range dns.RequiredRecords(dom, dkim, platformHost) {
+		out = append(out, &domain.DNSRecord{
+			ID:            crypto.NewULID("dns_"),
+			DomainID:      dom.ID,
+			RecordType:    rec.Type,
+			Name:          rec.Name,
+			ExpectedValue: rec.Value,
+			Priority:      rec.Priority,
+			Status:        "pending",
+			CreatedAt:     now,
+		})
+	}
+	return out
+}
+
+// reconcileDNSRecords brings stored records in line with what the domain needs now (a new
+// ownership token, a rotated DKIM key, records added by a newer version), keeping the last
+// check result of every record that is unchanged. It reports whether anything changed.
+func (a *API) reconcileDNSRecords(dom *domain.Domain, dkim *domain.DKIMKey, platformHost string, stored []*domain.DNSRecord) ([]*domain.DNSRecord, bool) {
+	key := func(t, name, value string) string {
+		return strings.ToUpper(t) + "|" + strings.ToLower(name) + "|" + value
+	}
+	have := make(map[string]*domain.DNSRecord, len(stored))
+	for _, r := range stored {
+		have[key(r.RecordType, r.Name, r.ExpectedValue)] = r
+	}
+	want := a.GenerateDefaultDNSRecords(dom, dkim, platformHost)
+	changed := len(want) != len(stored)
+	for i, w := range want {
+		if old, ok := have[key(w.RecordType, w.Name, w.ExpectedValue)]; ok {
+			want[i] = old
+			continue
 		}
+		changed = true
 	}
-	return []*domain.DNSRecord{
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "TXT",
-			Name:          fmt.Sprintf("_mailvex-verify.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("mailvex-verify=%s", dom.OwnershipToken),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "TXT",
-			Name:          dom.Name,
-			ExpectedValue: dns.ExpectedSPF(dns.SPFHost(platformHost)),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "TXT",
-			Name:          fmt.Sprintf("%s._domainkey.%s", dkimSelector, dom.Name),
-			ExpectedValue: fmt.Sprintf("v=DKIM1; k=rsa; p=%s", dkimPub),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "TXT",
-			Name:          fmt.Sprintf("_dmarc.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("v=DMARC1; p=none; rua=mailto:dmarc-reports@%s", platformHost),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "CNAME",
-			Name:          fmt.Sprintf("bounce.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("bounce.%s", platformHost),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-		{
-			ID:            crypto.NewULID("dns_"),
-			DomainID:      dom.ID,
-			RecordType:    "CNAME",
-			Name:          fmt.Sprintf("track.%s", dom.Name),
-			ExpectedValue: fmt.Sprintf("track.%s", platformHost),
-			Status:        "pending",
-			CreatedAt:     now,
-		},
-	}
+	return want, changed
 }
 
 // GetDomainHandler returns domain details, active DKIM key, and DNS records
@@ -250,53 +224,9 @@ func (a *API) GetDomainHandler(w http.ResponseWriter, r *http.Request) {
 	records, _ := a.repo.GetDNSRecords(r.Context(), domainID)
 	platformHost := a.GetPlatformHost()
 
-	if len(records) == 0 {
-		records = a.GenerateDefaultDNSRecords(dom, dkim, platformHost)
+	if reconciled, changed := a.reconcileDNSRecords(dom, dkim, platformHost, records); changed {
+		records = reconciled
 		_ = a.repo.SaveDNSRecords(r.Context(), domainID, records)
-	} else {
-		// Repair records if ownership token was empty or missing CNAME records
-		repaired := false
-		hasBounce := false
-		hasTrack := false
-		for _, rec := range records {
-			if strings.HasPrefix(rec.Name, "_mailvex-verify") && (rec.ExpectedValue == "mailvex-verify=" || rec.ExpectedValue == "") {
-				rec.ExpectedValue = fmt.Sprintf("mailvex-verify=%s", dom.OwnershipToken)
-				repaired = true
-			}
-			if strings.HasPrefix(rec.Name, "bounce.") {
-				hasBounce = true
-			}
-			if strings.HasPrefix(rec.Name, "track.") {
-				hasTrack = true
-			}
-		}
-		if !hasBounce {
-			records = append(records, &domain.DNSRecord{
-				ID:            crypto.NewULID("dns_"),
-				DomainID:      domainID,
-				RecordType:    "CNAME",
-				Name:          fmt.Sprintf("bounce.%s", dom.Name),
-				ExpectedValue: fmt.Sprintf("bounce.%s", platformHost),
-				Status:        "pending",
-				CreatedAt:     time.Now().UTC(),
-			})
-			repaired = true
-		}
-		if !hasTrack {
-			records = append(records, &domain.DNSRecord{
-				ID:            crypto.NewULID("dns_"),
-				DomainID:      domainID,
-				RecordType:    "CNAME",
-				Name:          fmt.Sprintf("track.%s", dom.Name),
-				ExpectedValue: fmt.Sprintf("track.%s", platformHost),
-				Status:        "pending",
-				CreatedAt:     time.Now().UTC(),
-			})
-			repaired = true
-		}
-		if repaired {
-			_ = a.repo.SaveDNSRecords(r.Context(), domainID, records)
-		}
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -344,6 +274,7 @@ func (a *API) VerifyDomainHandler(w http.ResponseWriter, r *http.Request, dnsEng
 			RecordType:    res.RecordType,
 			Name:          res.Name,
 			ExpectedValue: res.ExpectedValue,
+			Priority:      res.Priority,
 			Status:        res.Status,
 			LastCheckedAt: &now,
 			CreatedAt:     now,

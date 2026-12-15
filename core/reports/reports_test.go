@@ -194,9 +194,21 @@ Hello!
 		t.Fatalf("soft bounce (4.2.2) should NOT be suppressed")
 	}
 
+	// The remote MTA is still retrying a copy it already accepted: our status must not go back
+	// to deferred, or the worker would send the message again.
 	rcpt, _ := repo.GetRecipient(ctx, rcptID)
-	if rcpt.Status != "deferred" {
-		t.Fatalf("expected recipient status 'deferred', got '%s'", rcpt.Status)
+	if rcpt.Status != "submitted" {
+		t.Fatalf("expected recipient status unchanged ('submitted'), got '%s'", rcpt.Status)
+	}
+	events, _ := repo.GetMessageEvents(ctx, tenantID, msgID)
+	sawDeferred := false
+	for _, e := range events {
+		if e.Type == "message.deferred" {
+			sawDeferred = true
+		}
+	}
+	if !sawDeferred {
+		t.Fatalf("expected a message.deferred event for the delayed DSN")
 	}
 
 	suppressed, _, _ := repo.CheckSuppression(ctx, tenantID, "stream_broadcast", "bounce-victim@recipient.test")
@@ -426,5 +438,82 @@ func TestAbusePostmasterIntake(t *testing.T) {
 	updated, err := repo.GetAbuseReport(ctx, report.ID)
 	if err != nil || updated.Status != "resolved" || updated.ResolvedAt == nil {
 		t.Fatalf("expected report resolved with timestamp")
+	}
+}
+
+// Mail sent before this version carried an unsigned 16-character VERP token stored on the
+// recipient; its bounces must still find the recipient.
+func TestDSNMatchesLegacyStoredVERPToken(t *testing.T) {
+	repo, processor, _, _, rcptID := setupTestEnvironment()
+	ctx := context.Background()
+	legacy := "0123456789abcdef"
+	rcpt, _ := repo.GetRecipient(ctx, rcptID)
+	rcpt.VERPToken = &legacy
+
+	dsn := "From: MAILER-DAEMON@x.test\r\nSubject: failure\r\nContent-Type: multipart/report; report-type=delivery-status; boundary=\"b\"\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nfailed\r\n--b\r\nContent-Type: message/delivery-status\r\n\r\n" +
+		"Final-Recipient: rfc822; bounce-victim@recipient.test\r\nAction: failed\r\nStatus: 5.1.1\r\n\r\n--b--\r\n"
+	res, err := processor.ProcessInboundDSN(ctx, []byte(dsn), "bounce+"+legacy+"@example.com")
+	if err != nil || res.IsUnmatched || res.RecipientID != rcptID {
+		t.Fatalf("legacy token not matched: %v %+v", err, res)
+	}
+}
+
+// When only the failed address identifies the recipient, a tenant that never owned the bounce
+// domain must not have its recipient bounced and suppressed.
+func TestDSNByAddressStaysInTheBounceDomainsTenant(t *testing.T) {
+	repo, processor, tenantID, _, rcptID := setupTestEnvironment()
+	ctx := context.Background()
+	other := "tenant_other"
+	_ = repo.CreateTenant(ctx, &domain.Tenant{ID: other, OrganizationID: "org_test_p6", Name: "Other", CreatedAt: time.Now().UTC()})
+	_ = repo.SaveMessage(ctx, &domain.Message{ID: "msg_other", TenantID: other, CreatedAt: time.Now().UTC()},
+		[]*domain.MessageRecipient{{ID: "rcpt_other", TenantID: other, MessageID: "msg_other", Address: "bounce-victim@recipient.test", Status: "delivered", CreatedAt: time.Now().UTC().Add(time.Minute)}}, nil, nil)
+	_ = repo.CreateDomain(ctx, &domain.Domain{ID: "dom_p6", TenantID: tenantID, Name: "sender.test", Status: "verified"})
+
+	dsn := "From: MAILER-DAEMON@x.test\r\nSubject: failure\r\nContent-Type: multipart/report; report-type=delivery-status; boundary=\"b\"\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nfailed\r\n--b\r\nContent-Type: message/delivery-status\r\n\r\n" +
+		"Final-Recipient: rfc822; bounce-victim@recipient.test\r\nAction: failed\r\nStatus: 5.1.1\r\n\r\n--b--\r\n"
+
+	// Sent to sender.test's bounce host: the recipient of that tenant, though the other is newer.
+	res, err := processor.ProcessInboundDSN(ctx, []byte(dsn), "bounce+garbage@bounce.sender.test")
+	if err != nil || res.RecipientID != rcptID {
+		t.Fatalf("expected %s, got %v %+v", rcptID, err, res)
+	}
+	// Sent to an unknown host: two tenants have the address, so nobody is blamed.
+	res, err = processor.ProcessInboundDSN(ctx, []byte(dsn), "bounce+garbage@nowhere.test")
+	if err != nil || !res.IsUnmatched {
+		t.Fatalf("ambiguous bounce should be unmatched: %v %+v", err, res)
+	}
+	if r, _ := repo.GetRecipient(ctx, "rcpt_other"); r.Status != "delivered" {
+		t.Fatalf("other tenant's recipient was changed to %s", r.Status)
+	}
+}
+
+// Real DSNs and ARF reports end their machine-readable part right before the MIME boundary,
+// without a blank line; the fields of that last block must still be read.
+func TestReportPartsWithoutTrailingBlankLine(t *testing.T) {
+	dsn := "From: MAILER-DAEMON@mx.example\r\nSubject: Undelivered\r\nContent-Type: multipart/report; report-type=delivery-status; boundary=\"b\"\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nfailed\r\n" +
+		"--b\r\nContent-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; mx.example\r\n\r\n" +
+		"Final-Recipient: rfc822; user@dest.example\r\nAction: failed\r\nStatus: 5.1.1\r\nDiagnostic-Code: smtp; 550 5.1.1 no such user\r\n" +
+		"--b--\r\n"
+	p, err := ParseDSN([]byte(dsn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RecipientAddr != "user@dest.example" || p.Status != "5.1.1" || !strings.Contains(p.DiagnosticCode, "no such user") {
+		t.Fatalf("last delivery-status block lost: %+v", p)
+	}
+
+	arf := "From: fbl@isp.example\r\nSubject: complaint\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=\"f\"\r\n\r\n" +
+		"--f\r\nContent-Type: text/plain\r\n\r\nA complaint.\r\n" +
+		"--f\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: abuse\r\nUser-Agent: ISP-FBL/1.0\r\nVersion: 1\r\nOriginal-Rcpt-To: <victim@isp.example>\r\n" +
+		"--f--\r\n"
+	a, err := ParseARF([]byte(arf), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.FeedbackType != "abuse" || a.RecipientAddr != "victim@isp.example" {
+		t.Fatalf("feedback-report fields lost: %+v", a)
 	}
 }
