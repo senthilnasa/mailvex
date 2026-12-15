@@ -12,8 +12,8 @@
 3. [Environment Configuration (`.env`)](#3-environment-configuration-env)
 4. [Deployment Profiles](#4-deployment-profiles)
    - [Profile A: Homelab All-in-One (Minimal Footprint)](#profile-a-homelab-all-in-one-minimal-footprint)
-   - [Profile B: Standard Production (Decoupled API & Workers)](#profile-b-standard-production-decoupled-api--workers)
-   - [Profile C: Enterprise High-Availability Cluster](#profile-c-enterprise-high-availability-cluster)
+   - [Profile B: Standard Production](#profile-b-standard-production)
+   - [Profile C: Enterprise High-Availability Cluster (not supported yet)](#profile-c-enterprise-high-availability-cluster-not-supported-yet)
 5. [First-Time Access & Setup Wizard](#5-first-time-access--setup-wizard)
 6. [Domain Verification & DKIM Configuration](#6-domain-verification--dkim-configuration)
 7. [Production Hardening & Reverse Proxy (SSL/TLS)](#7-production-hardening--reverse-proxy-ssltls)
@@ -35,8 +35,8 @@ Mailvex provides three deployment profiles via `MVX_PROFILE`:
 | Profile | Target Environment | Memory Footprint | Architecture | Compose File |
 |---|---|---|---|---|
 | **`homelab`** | Homelabs, Edge nodes, IoT hubs, Single-board computers | **< 200MB RAM** | Single unified process (API + Console + Inbound SMTP + Outbound Worker) with MariaDB 11.4 & Redis 7.2 | [`deploy/compose/docker-compose.homelab.yml`](../deploy/compose/docker-compose.homelab.yml) |
-| **`standard`** | Startups, SMBs, Single Cloud Instances (VPS) | **~500MB RAM** | Independent API and Outbound Worker containers with MariaDB 11.4 & Redis 7.2 | [`deploy/compose/docker-compose.standard.yml`](../deploy/compose/docker-compose.standard.yml) |
-| **`cluster`** | High-volume senders, Multi-node enterprise | **Dynamic Scale** | Horizontal API tier behind HAProxy, distributed Redis queue workers, Prometheus & Grafana | [`deploy/compose/docker-compose.cluster.yml`](../deploy/compose/docker-compose.cluster.yml) |
+| **`standard`** | Startups, SMBs, Single Cloud Instances (VPS) | **~500MB RAM** | One API container that also runs the delivery worker and SMTP edge, state on a volume | [`deploy/compose/docker-compose.standard.yml`](../deploy/compose/docker-compose.standard.yml) |
+| **`cluster`** | High-volume senders, Multi-node enterprise | **Dynamic Scale** | Not supported yet (nodes do not share state); planned: API tier behind HAProxy, Prometheus & Grafana | [`deploy/compose/docker-compose.cluster.yml`](../deploy/compose/docker-compose.cluster.yml) |
 
 ---
 
@@ -148,9 +148,10 @@ mailvex-redis       redis:7.2-alpine                 Up (healthy)             63
 
 ---
 
-### Profile B: Standard Production (Decoupled API & Workers)
+### Profile B: Standard Production
 
-For production workloads, the API and Delivery Worker run in separate containers, enabling independent scaling and isolated resource limits.
+The API container runs the REST API, the console backend, the delivery worker, the SMTP edge (25, 587) and
+webhooks, with its state saved under the `mailvex_data` volume.
 
 ```bash
 # 1. Build and launch the standard production stack
@@ -161,16 +162,21 @@ docker compose -f deploy/compose/docker-compose.standard.yml ps
 ```
 
 Services started:
-* `mailvex-api`: High-concurrency REST endpoints and Webhook receiver.
-* `mailvex-worker`: Outbound MX delivery, backoff retries, and DKIM signing engine.
-* `mailvex-standard-db`: Persistent MariaDB instance.
-* `mailvex-standard-redis`: Stream queue for outbox messages.
+* `mailvex-api`: REST API, delivery worker (MX delivery, retries, DKIM signing), SMTP edge and webhooks.
+* `mailvex-standard-db`, `mailvex-standard-redis`: started for the planned shared storage; not used yet.
+
+> There is no separate worker container. Mailvex's state lives in the API process, so a worker in another
+> process would have an empty queue; `mailvex-worker` refuses to start for that reason.
 
 ---
 
-### Profile C: Enterprise High-Availability Cluster
+### Profile C: Enterprise High-Availability Cluster (not supported yet)
 
-For high-volume senders, the cluster profile provisions a horizontal API tier behind an HAProxy load balancer with Prometheus and Grafana monitoring:
+> **Not supported yet.** Each API node keeps its own state, so two nodes behind a load balancer do not
+> share domains, keys, sessions or the queue. Run a single API node (Profile B) until shared storage lands.
+> The Helm chart is set to one replica for the same reason.
+
+The cluster profile provisions an API tier behind an HAProxy load balancer with Prometheus and Grafana monitoring:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.cluster.yml up -d
@@ -216,11 +222,59 @@ To send emails with carrier-grade deliverability, register and verify your sendi
 |---|---|---|---|
 | **TXT** | `_mailvex-verify.mail.yourdomain.com` | `mailvex-verify=<token_from_console>` | Domain Ownership Verification |
 | **TXT** | `mvx._domainkey.mail.yourdomain.com` | `v=DKIM1; k=rsa; p=<public_key>` | Cryptographic DKIM Signature |
-| **TXT** | `mail.yourdomain.com` | `v=spf1 ip4:<YOUR_SERVER_PUBLIC_IP> ~all` | Sender Policy Framework (SPF) |
-| **TXT** | `_dmarc.mail.yourdomain.com` | `v=DMARC1; p=reject; rua=mailto:dmarc@yourdomain.com` | DMARC Enforcement Policy |
-| **CNAME** | `bounce.mail.yourdomain.com` | `mail.yourdomain.com` | Return-Path / Bounce Handling |
+| **TXT** | `mail.yourdomain.com` | `v=spf1 include:<MVX_SPF_HOST> -all` | Sender Policy Framework (SPF) |
+| **TXT** | `_dmarc.mail.yourdomain.com` | `v=DMARC1; p=none; rua=mailto:dmarc-reports@<MVX_PLATFORM_HOST>` | DMARC policy; reports come to Mailvex |
+| **MX** (priority 10) | `bounce.mail.yourdomain.com` | `<MVX_PLATFORM_HOST>` | Bounces come back to Mailvex |
+| **TXT** | `bounce.mail.yourdomain.com` | `v=spf1 include:<MVX_SPF_HOST> -all` | SPF for the Return-Path |
+| **CNAME** | `track.mail.yourdomain.com` | `track.<MVX_PLATFORM_HOST>` | Branded tracking links (optional) |
+
+   Instead of typing them, use **Zone file** (download and import into your provider), **Import & check**
+   (upload your provider's zone export to see what is missing), or **Publish to DNS provider** (Cloudflare or
+   DigitalOcean: paste an API token; existing SPF records are merged, not duplicated).
 
 4. In the console, click **Verify Domain** (or call `POST /v1/domains/{id}/verify`). Once confirmed, status transitions to `Verified (Active)`.
+
+> **Bounces need port 25.** Mailvex receives bounces, complaints and inbound mail on TCP 25
+> (`MVX_SMTP_INBOUND_PORT`; submission on `MVX_SMTP_SUBMISSION_PORT`, 587). Publish the port and make sure
+> `MVX_PLATFORM_HOST` resolves to this server. Without it, bounced addresses are never suppressed.
+>
+> **Open/click tracking** needs `MVX_TRACKING_URL` (defaults to `MVX_APP_URL`) set to the public `https://`
+> address that serves the API. With a localhost or loopback address tracking is skipped and a warning is logged.
+> Turn tracking on per domain in the console, or per message with `track_opens` / `track_clicks`.
+
+#### Records in the platform's own zone (once per installation)
+
+| Record Type | Host / Name | Target / Content | Purpose |
+|---|---|---|---|
+| **A** | `<MVX_PLATFORM_HOST>` | this server's IP | SMTP (bounces, DMARC reports) and the API |
+| **TXT** | `*._report._dmarc.<MVX_PLATFORM_HOST>` | `v=DMARC1` | Lets providers send DMARC reports for every hosted domain to `dmarc-reports@<MVX_PLATFORM_HOST>` (RFC 7489 §7.1); without it most providers send none |
+| **A** / **CNAME** | `track.<MVX_PLATFORM_HOST>` | this server | Target of customers' `track.<domain>` CNAMEs |
+
+DMARC aggregate reports are read from the zip, gzip or XML attachment and shown per domain under
+**DMARC reports** (API: `GET /v1/domains/{id}/dmarc-reports`). Reports for domains not hosted here are dropped.
+
+#### Branded tracking links (optional)
+
+With `MVX_TRACKING_CUSTOM_DOMAINS=true`, open/click links use `track.<sending domain>` (same scheme and path as
+`MVX_TRACKING_URL`) once that domain's tracking CNAME has verified. Those names need TLS certificates on this
+server. With Caddy, issue them on demand and let Mailvex approve each name:
+
+```caddy
+{
+    on_demand_tls {
+        ask http://localhost:8080/internal/tls/ask
+    }
+}
+
+https:// {
+    tls {
+        on_demand
+    }
+    reverse_proxy localhost:8080
+}
+```
+
+`/internal/tls/ask?domain=<name>` answers 200 only for `track.<domain>` of a hosted domain whose CNAME verified.
 
 ---
 
@@ -345,8 +399,8 @@ docker compose -f deploy/compose/docker-compose.homelab.yml exec mailvex \
 # Follow all container logs:
 docker compose -f deploy/compose/docker-compose.homelab.yml logs -f
 
-# Follow delivery worker logs specifically:
-docker compose -f deploy/compose/docker-compose.standard.yml logs -f worker
+# Follow the API (it includes the delivery worker):
+docker compose -f deploy/compose/docker-compose.standard.yml logs -f api
 ```
 
 ---

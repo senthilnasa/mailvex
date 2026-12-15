@@ -14,12 +14,10 @@ var (
 	ErrInvalidVERPToken  = errors.New("invalid or tampered VERP token")
 )
 
-var defaultVERPSecret = []byte("mailvex-default-verp-secret-key-32b")
-
 // GenerateVERPToken generates a signed VERP token embedding recipientID with HMAC-SHA256
 func GenerateVERPToken(recipientID string, secret []byte) string {
 	if len(secret) == 0 {
-		secret = defaultVERPSecret
+		secret = DeriveKey("verp")
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(recipientID))
@@ -30,7 +28,7 @@ func GenerateVERPToken(recipientID string, secret []byte) string {
 // VerifyAndDecodeVERPToken parses and validates a signed VERP token, returning recipientID
 func VerifyAndDecodeVERPToken(token string, secret []byte) (string, error) {
 	if len(secret) == 0 {
-		secret = defaultVERPSecret
+		secret = DeriveKey("verp")
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {

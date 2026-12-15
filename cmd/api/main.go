@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/senthilnasa/mailvex/core/repository"
 	"github.com/senthilnasa/mailvex/core/storage"
 	"github.com/senthilnasa/mailvex/core/webhooks"
+	"github.com/senthilnasa/mailvex/smtp"
 	"github.com/senthilnasa/mailvex/worker"
 )
 
@@ -37,6 +40,9 @@ func main() {
 		"env", cfg.AppEnv,
 		"port", cfg.AppPort,
 	)
+
+	// Every token-signing secret (tracking, VERP, unsubscribe) derives from the master key.
+	crypto.SetPlatformSecret(cfg.MasterKey)
 
 	// Initialize Envelope Encryption with master KEK
 	enc, err := crypto.NewEnvelopeEncryption(cfg.MasterKey)
@@ -86,11 +92,20 @@ func main() {
 		BounceDomain:    "bounce." + cfg.SMTPHostname,
 		DefaultPort:     25,
 		ShutdownGrace:   10 * time.Second,
-		TrackingBaseURL: cfg.AppURL,
+		TrackingBaseURL: cfg.TrackingURL,
+
+		CustomTrackingDomains: cfg.TrackingCustomDomains,
 	}
 	deliveryWorker := worker.NewDeliveryWorker(repo, server.Storage(), router, resolver, classifier, workerCfg)
 	deliveryWorker.SetEncryption(enc)
 	deliveryWorker.SetWebhookDispatcher(webhooks.NewDispatcher(repo, nil))
+	if !worker.TrackingAvailable(cfg.TrackingURL) {
+		appLogger.Warn("open/click tracking is off: MVX_TRACKING_URL / MVX_APP_URL is not a public http(s) address", "url", cfg.TrackingURL)
+	}
+
+	// SMTP edge: inbound MX (bounces, complaints, inbound routes) and authenticated submission.
+	// MVX_SMTP_ENABLED=false turns both off; a port of 0 turns that listener off.
+	smtpServers := startSMTPEdge(cfg, repo, server, appLogger)
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
@@ -144,8 +159,38 @@ func main() {
 	if err := httpServer.Shutdown(ctx); err != nil {
 		appLogger.Error("error during server shutdown", "error", err)
 	}
+	for _, s := range smtpServers {
+		_ = s.Close()
+	}
 	_ = repo.Close()
 	appLogger.Info("mailvex api stopped")
+}
+
+func startSMTPEdge(cfg *config.Config, repo repository.Repository, server *api.Server, log *slog.Logger) []*smtp.Server {
+	if v := strings.ToLower(os.Getenv("MVX_SMTP_ENABLED")); v == "false" || v == "0" {
+		log.Info("smtp edge disabled (MVX_SMTP_ENABLED=false): bounces and complaints will not be received")
+		return nil
+	}
+	backend := smtp.NewBackend(repo, server.IngestEngine())
+	var servers []*smtp.Server
+	for _, l := range []struct {
+		name string
+		port int
+	}{{"inbound", cfg.SMTPInboundPort}, {"submission", cfg.SMTPSubmissionPort}} {
+		if l.port <= 0 {
+			continue
+		}
+		addr := fmt.Sprintf(":%d", l.port)
+		srv := smtp.NewServer(addr, cfg.SMTPHostname, backend)
+		servers = append(servers, srv)
+		go func(name, addr string, srv *smtp.Server) {
+			log.Info("smtp listener started", "listener", name, "addr", addr)
+			if err := srv.ListenAndServe(); err != nil {
+				log.Error("smtp listener stopped", "listener", name, "addr", addr, "error", err)
+			}
+		}(l.name, addr, srv)
+	}
+	return servers
 }
 
 func seedInitialState(ctx context.Context, repo repository.Repository, store storage.Storage, enc *crypto.EnvelopeEncryption) {

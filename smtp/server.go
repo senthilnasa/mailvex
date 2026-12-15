@@ -13,6 +13,7 @@ import (
 	gosmtp "github.com/emersion/go-smtp"
 	"github.com/senthilnasa/mailvex/core"
 	"github.com/senthilnasa/mailvex/core/crypto"
+	"github.com/senthilnasa/mailvex/core/dns"
 	"github.com/senthilnasa/mailvex/core/domain"
 	"github.com/senthilnasa/mailvex/core/inbound"
 	mvxmime "github.com/senthilnasa/mailvex/core/mime"
@@ -250,6 +251,7 @@ func (s *Session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
 	isSpecial := strings.HasPrefix(localPart, "bounce+") ||
 		strings.HasPrefix(localPart, "unsubscribe+") ||
 		localPart == "fbl" ||
+		localPart == dns.DMARCReportMailbox ||
 		localPart == "abuse" ||
 		localPart == "postmaster"
 
@@ -300,6 +302,9 @@ func (s *Session) Data(r io.Reader) error {
 					return nil
 				case strings.HasPrefix(local, "unsubscribe+"):
 					_ = s.backend.reports.ProcessMailtoUnsubscribe(ctx, rcpt, raw)
+					return nil
+				case local == dns.DMARCReportMailbox:
+					_, _ = s.backend.reports.ProcessDMARCAggregate(ctx, raw)
 					return nil
 				case local == "fbl":
 					_, _ = s.backend.reports.ProcessInboundARF(ctx, raw)

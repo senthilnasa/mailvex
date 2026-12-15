@@ -159,7 +159,9 @@ func parseDeliveryStatusPart(data []byte, res *ParsedDSN) {
 	// Read blocks (per-message fields then per-recipient fields)
 	for {
 		hdr, err := tp.ReadMIMEHeader()
-		if err != nil {
+		// The last (per-recipient) block usually ends at the end of the part, without a blank
+		// line, so ReadMIMEHeader returns it together with io.EOF: use it before stopping.
+		if len(hdr) == 0 {
 			break
 		}
 		if action := hdr.Get("Action"); action != "" {
@@ -182,13 +184,18 @@ func parseDeliveryStatusPart(data []byte, res *ParsedDSN) {
 				res.RecipientAddr = strings.TrimSpace(rcpt)
 			}
 		}
+		if err != nil {
+			break
+		}
 	}
 }
 
 func parseOriginalHeadersPart(data []byte, res *ParsedDSN, verpSecret []byte) {
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(data)))
-	hdr, err := tp.ReadMIMEHeader()
-	if err != nil {
+	// A headers-only part ends without a blank line: ReadMIMEHeader then returns the headers
+	// together with io.EOF, and they are still good.
+	hdr, _ := tp.ReadMIMEHeader()
+	if len(hdr) == 0 {
 		return
 	}
 
@@ -241,7 +248,8 @@ func parseDSNHeuristics(raw []byte, res *ParsedDSN, verpSecret []byte) {
 	if res.RecipientAddr == "" {
 		emails := rxEmail.FindAllString(content, -1)
 		for _, e := range emails {
-			if !strings.HasPrefix(e, "bounce+") && !strings.Contains(e, "postmaster") && !strings.Contains(e, "mailer-daemon") {
+			l := strings.ToLower(e)
+			if !strings.HasPrefix(l, "bounce+") && !strings.Contains(l, "postmaster") && !strings.Contains(l, "mailer-daemon") {
 				res.RecipientAddr = e
 				break
 			}

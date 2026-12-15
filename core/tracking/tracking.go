@@ -33,15 +33,38 @@ var (
 
 type TrackingEngine struct {
 	secretKey []byte
+	// legacyKey verifies (never signs) tokens in mail sent before tokens were signed with the
+	// master-key-derived secret, so links in old messages keep working. A forged token can only
+	// record an open/click and redirect to a link already stored for that tenant.
+	legacyKey []byte
 	repo      repository.Repository
 }
 
+var legacyTrackingSecret = []byte("mailvex-default-tracking-hmac-secret-key-32")
+
+func (e *TrackingEngine) validSig(payload, sig string) bool {
+	for _, key := range [][]byte{e.secretKey, e.legacyKey} {
+		if len(key) == 0 {
+			continue
+		}
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(payload))
+		if hmac.Equal([]byte(sig), []byte(fmt.Sprintf("%x", mac.Sum(nil)))) {
+			return true
+		}
+	}
+	return false
+}
+
 func NewTrackingEngine(secretKey []byte, repo repository.Repository) *TrackingEngine {
+	var legacy []byte
 	if len(secretKey) == 0 {
-		secretKey = []byte("mailvex-default-tracking-hmac-secret-key-32")
+		secretKey = crypto.DeriveKey("tracking")
+		legacy = legacyTrackingSecret
 	}
 	return &TrackingEngine{
 		secretKey: secretKey,
+		legacyKey: legacy,
 		repo:      repo,
 	}
 }
@@ -69,11 +92,7 @@ func (e *TrackingEngine) VerifyOpenToken(token string) (tenantID, messageID, rec
 	}
 
 	payload := fmt.Sprintf("open:%s:%s:%s", parts[1], parts[2], parts[3])
-	mac := hmac.New(sha256.New, e.secretKey)
-	mac.Write([]byte(payload))
-	expectedSig := fmt.Sprintf("%x", mac.Sum(nil))
-
-	if !hmac.Equal([]byte(parts[4]), []byte(expectedSig)) {
+	if !e.validSig(payload, parts[4]) {
 		return "", "", "", ErrInvalidToken
 	}
 
@@ -103,11 +122,7 @@ func (e *TrackingEngine) VerifyClickToken(token string) (tenantID, messageID, re
 	}
 
 	payload := fmt.Sprintf("click:%s:%s:%s:%s", parts[1], parts[2], parts[3], parts[4])
-	mac := hmac.New(sha256.New, e.secretKey)
-	mac.Write([]byte(payload))
-	expectedSig := fmt.Sprintf("%x", mac.Sum(nil))
-
-	if !hmac.Equal([]byte(parts[5]), []byte(expectedSig)) {
+	if !e.validSig(payload, parts[5]) {
 		return "", "", "", "", ErrInvalidToken
 	}
 

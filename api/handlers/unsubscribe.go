@@ -22,7 +22,7 @@ type UnsubscribeHandler struct {
 
 func NewUnsubscribeHandler(repo repository.Repository, secret []byte) *UnsubscribeHandler {
 	if len(secret) == 0 {
-		secret = []byte("mailvex-unsubscribe-token-secret")
+		secret = crypto.DeriveKey("unsubscribe")
 	}
 	return &UnsubscribeHandler{
 		repo:   repo,

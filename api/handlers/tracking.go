@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -172,9 +173,11 @@ func extractClientIP(r *http.Request) string {
 	if xri := r.Header.Get("X-Real-IP"); xri != "" {
 		return strings.TrimSpace(xri)
 	}
-	parts := strings.Split(r.RemoteAddr, ":")
-	if len(parts) > 0 {
-		return parts[0]
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host // also right for IPv6 ("[2001:db8::1]:443")
+	}
+	if r.RemoteAddr != "" {
+		return r.RemoteAddr
 	}
 	return "127.0.0.1"
 }

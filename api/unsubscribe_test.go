@@ -63,7 +63,7 @@ func TestUnsubscribeEndpoints(t *testing.T) {
 	_ = repo.SaveMessage(ctx, msg, []*domain.MessageRecipient{rcpt}, nil, nil)
 
 	// Create valid HMAC token
-	secret := []byte("mailvex-unsubscribe-token-secret")
+	secret := crypto.DeriveKey("unsubscribe")
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(fmt.Sprintf("%s:%s:%s", "t_unsub", "rcpt_unsub_1", "subscriber@example.com")))
 	validSig := hex.EncodeToString(mac.Sum(nil))[:24]

@@ -106,8 +106,10 @@ func ParseARF(rawMIME []byte, verpSecret []byte) (*ParsedARF, error) {
 
 func parseFeedbackReportPart(data []byte, res *ParsedARF) {
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(data)))
-	hdr, err := tp.ReadMIMEHeader()
-	if err != nil {
+	// A headers-only part ends without a blank line: ReadMIMEHeader then returns the headers
+	// together with io.EOF, and they are still good.
+	hdr, _ := tp.ReadMIMEHeader()
+	if len(hdr) == 0 {
 		return
 	}
 
@@ -134,8 +136,10 @@ func parseFeedbackReportPart(data []byte, res *ParsedARF) {
 
 func parseARFOriginalHeaders(data []byte, res *ParsedARF, verpSecret []byte) {
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(data)))
-	hdr, err := tp.ReadMIMEHeader()
-	if err != nil {
+	// A headers-only part ends without a blank line: ReadMIMEHeader then returns the headers
+	// together with io.EOF, and they are still good.
+	hdr, _ := tp.ReadMIMEHeader()
+	if len(hdr) == 0 {
 		return
 	}
 

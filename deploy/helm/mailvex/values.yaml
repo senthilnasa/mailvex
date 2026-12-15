@@ -3,7 +3,8 @@ global:
   profile: cluster
 
 api:
-  replicaCount: 3
+  # One replica: each API pod keeps its own state (see the worker note below).
+  replicaCount: 1
   image:
     repository: mailvex/mailvex-api
     tag: 1.0.0
@@ -19,13 +20,15 @@ api:
       cpu: 250m
       memory: 256Mi
   autoscaling:
-    enabled: true
-    minReplicas: 2
+    enabled: false
+    minReplicas: 1
     maxReplicas: 10
     targetCPUUtilizationPercentage: 80
 
+# Not deployed: the chart has no worker template, and delivery runs inside the API pods. Each API
+# pod keeps its own state, so run a single replica until shared storage lands.
 worker:
-  replicaCount: 4
+  replicaCount: 0
   image:
     repository: mailvex/mailvex-worker
     tag: 1.0.0

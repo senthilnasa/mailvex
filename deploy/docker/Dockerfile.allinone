@@ -36,7 +36,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM alpine:3.20
 
 RUN apk add --no-cache ca-certificates tzdata libcap curl && \
-    addgroup -S mailvex && adduser -S mailvex -G mailvex
+    addgroup -S mailvex && adduser -S mailvex -G mailvex && \
+    mkdir -p /var/lib/mailvex && chown -R mailvex:mailvex /var/lib/mailvex
 
 COPY --from=go-builder /bin/mailvex-allinone /usr/local/bin/mailvex-allinone
 COPY --from=go-builder /bin/mailvex /usr/local/bin/mailvex

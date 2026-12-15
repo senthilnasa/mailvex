@@ -2,9 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,13 +58,22 @@ type IngestRequest struct {
 	Headers          map[string]string
 	Attachments      []mime.Attachment
 	StreamName       string
-	TrackOpens       bool
-	TrackClicks      bool
+	// TrackOpens / TrackClicks: nil means the sending domain's default (Domain.TrackOpens/Clicks),
+	// which is also what SMTP-submitted mail gets.
+	TrackOpens     *bool
+	TrackClicks    *bool
 	UnsubscribeURL   string
 	ScheduledAt      *time.Time // held in the queue until then; nil or past sends now
 	Tags             []string
 	Metadata         map[string]string
 	Environment      string // "live", "development", "test"
+}
+
+func boolOr(v *bool, def bool) bool {
+	if v != nil {
+		return *v
+	}
+	return def
 }
 
 type IngestResult struct {
@@ -201,8 +207,8 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		SizeBytes:        len(req.RawMIME) + len(req.BodyText) + len(req.BodyHTML),
 		Tags:             req.Tags,
 		Metadata:         req.Metadata,
-		TrackOpens:       req.TrackOpens,
-		TrackClicks:      req.TrackClicks,
+		TrackOpens:       boolOr(req.TrackOpens, fromDom.TrackOpens),
+		TrackClicks:      boolOr(req.TrackClicks, fromDom.TrackClicks),
 		QueuedAt:         time.Now().UTC(),
 		CreatedAt:        time.Now().UTC(),
 	}
@@ -251,10 +257,9 @@ func (eng *IngestionEngine) Ingest(ctx context.Context, req *IngestRequest) (*In
 		rcptID := crypto.NewULID(crypto.PrefixRecipient)
 		recipientIDs = append(recipientIDs, rcptID)
 
-		// VERP token: HMAC-SHA256(secret, rcptID)
-		mac := hmac.New(sha256.New, []byte("mailvex-verp-secret-key"))
-		mac.Write([]byte(rcptID))
-		verpToken := hex.EncodeToString(mac.Sum(nil))[:16]
+		// VERP token: "<rcptID>.<hmac>", so a bounce to bounce+<token>@... names its recipient
+		// and cannot be forged for another one without the platform secret.
+		verpToken := crypto.GenerateVERPToken(rcptID, nil)
 
 		status := "queued"
 		var suppressedReason *string

@@ -26,11 +26,12 @@ func newIngestTestEnv(t *testing.T) (context.Context, *repository.MemoryReposito
 func TestIngestHoldsScheduledMessageAndKeepsSettings(t *testing.T) {
 	ctx, repo, engine := newIngestTestEnv(t)
 	later := time.Now().UTC().Add(2 * time.Hour)
+	on := true
 
 	res, err := engine.Ingest(ctx, &core.IngestRequest{
 		TenantID: "ten_i", Source: "api", FromAddress: "a@example.org", To: []string{"b@example.com"},
 		Subject: "Later", BodyText: "x", ScheduledAt: &later,
-		TrackOpens: true, TrackClicks: true, UnsubscribeURL: "https://crm.example.org/u/1",
+		TrackOpens: &on, TrackClicks: &on, UnsubscribeURL: "https://crm.example.org/u/1",
 	})
 	if err != nil {
 		t.Fatalf("ingest: %v", err)

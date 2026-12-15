@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,6 +31,8 @@ func main() {
 		"env", cfg.AppEnv,
 	)
 
+	crypto.SetPlatformSecret(cfg.MasterKey)
+
 	// Initialize Envelope Encryption with master KEK
 	_, err = crypto.NewEnvelopeEncryption(cfg.MasterKey)
 	if err != nil {
@@ -37,7 +40,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Repositories and Storage
+	// Mailvex keeps its state in the API process (an in-memory store saved to MVX_DATA_DIR), and
+	// that process already runs the delivery worker. A separate worker process would start with an
+	// empty store of its own, never see a queued message, and report itself healthy while doing
+	// nothing. Refuse to start unless explicitly asked to run against its own private store.
+	if !strings.EqualFold(os.Getenv("MVX_WORKER_STANDALONE"), "true") {
+		appLogger.Error("mailvex-worker cannot run as a separate process yet: delivery runs inside mailvex-api " +
+			"(and the all-in-one image), which share no queue with this process. Remove this service; " +
+			"set MVX_WORKER_STANDALONE=true only for development against an empty store.")
+		os.Exit(2)
+	}
 	repo := repository.NewMemoryRepository()
 	store := storage.NewMemoryStorage()
 
@@ -54,7 +66,7 @@ func main() {
 		BounceDomain:    "bounce." + cfg.SMTPHostname,
 		DefaultPort:     25,
 		ShutdownGrace:   30 * time.Second,
-		TrackingBaseURL: cfg.AppURL,
+		TrackingBaseURL: cfg.TrackingURL,
 	}
 
 	deliveryWorker := worker.NewDeliveryWorker(repo, store, router, resolver, classifier, workerCfg)

@@ -46,6 +46,8 @@ import {
 } from 'lucide-react'
 import { ExportMenu } from './components/ExportMenu'
 import { DataTableCard } from './components/DataTableCard'
+import { notify, confirmDialog, promptDialog } from './components/Feedback'
+import { DomainDNSTools } from './components/DomainDNSTools'
 
 interface Tenant {
   id: string
@@ -67,6 +69,8 @@ interface Domain {
   type: string
   status: string
   ownership_token: string
+  track_opens?: boolean
+  track_clicks?: boolean
   verified_at?: string
   last_checked_at?: string
 }
@@ -104,6 +108,7 @@ interface DNSRecord {
   record_type: string
   name: string
   expected_value: string
+  priority?: number
   observed_value?: string
   status: string
   error_message?: string
@@ -123,7 +128,17 @@ interface APIKey {
   last_four: string
   environment: string
   scopes: string[]
+  allowed_domains?: string[]
+  user_id?: string
+  user_email?: string
   created_at: string
+}
+
+interface TenantMember {
+  user_id: string
+  email: string
+  role_id: string
+  status: string
 }
 
 interface MessageItem {
@@ -585,6 +600,9 @@ export default function App() {
   const [newKeyEnv, setNewKeyEnv] = useState('live')
   const [createdSecret, setCreatedSecret] = useState<string | null>(null)
   const [keyLoading, setKeyLoading] = useState(false)
+  const [newKeyDomains, setNewKeyDomains] = useState<string[]>([])
+  const [newKeyUser, setNewKeyUser] = useState('') // '' tenant-wide, 'me', or a user ID
+  const [members, setMembers] = useState<TenantMember[]>([])
 
   // SMTP & LAN Devices state
   const [smtpCredentials, setSmtpCredentials] = useState<SMTPCredentialItem[]>([])
@@ -865,6 +883,7 @@ export default function App() {
       loadDomains()
       loadStreams()
       loadAPIKeys()
+      loadMembers()
       loadSMTPCredentials()
       loadDevices()
       loadMessages()
@@ -1027,10 +1046,10 @@ export default function App() {
         setTimeout(() => setAlertsActionMsg(null), 4000)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Check failed')
+        notify.error(d.error?.message || 'Check failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setDNSBLChecking(false)
     }
@@ -1060,10 +1079,10 @@ export default function App() {
         setTimeout(() => setAlertsActionMsg(null), 4000)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Enrollment failed')
+        notify.error(d.error?.message || 'Enrollment failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1082,16 +1101,16 @@ export default function App() {
         loadPhase11Data()
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Advance failed')
+        notify.error(d.error?.message || 'Advance failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleHoldWarmup = async (id: string) => {
     if (!activeTenant || !user) return
-    const reason = prompt('Enter reason for holding warmup:', 'Administrative hold')
+    const reason = await promptDialog({ title: 'Hold IP warmup', message: 'Why is this warmup being held? The reason is kept in the audit log.', defaultValue: 'Administrative hold', confirmLabel: 'Hold warmup' })
     if (!reason) return
     try {
       const res = await fetch(`/v1/warmup/ips/${id}/hold`, {
@@ -1149,16 +1168,16 @@ export default function App() {
         setTimeout(() => setAlertsActionMsg(null), 4000)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Rule creation failed')
+        notify.error(d.error?.message || 'Rule creation failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleDeleteAlertRule = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Are you sure you want to delete this alert rule?')) return
+    if (!(await confirmDialog({ title: 'Delete alert rule?', message: 'The rule stops firing immediately.', confirmLabel: 'Delete', danger: true }))) return
     try {
       const res = await fetch(`/v1/alerts/rules/${id}`, {
         method: 'DELETE',
@@ -1235,16 +1254,16 @@ export default function App() {
         setTimeout(() => setAlertsActionMsg(null), 4000)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Channel creation failed')
+        notify.error(d.error?.message || 'Channel creation failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleDeleteChannel = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Are you sure you want to delete this channel?')) return
+    if (!(await confirmDialog({ title: 'Delete notification channel?', message: 'Alerts will no longer be sent to it.', confirmLabel: 'Delete', danger: true }))) return
     try {
       const res = await fetch(`/v1/alerts/channels/${id}`, {
         method: 'DELETE',
@@ -1264,13 +1283,13 @@ export default function App() {
         headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
-        alert('Test notification dispatched successfully!')
+        notify.success('Test notification dispatched.')
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Dispatch failed')
+        notify.error(d.error?.message || 'Dispatch failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1355,16 +1374,16 @@ export default function App() {
         setTimeout(() => setSSOActionMsg(null), 4000)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Failed to register SSO Provider')
+        notify.error(d.error?.message || 'Failed to register SSO Provider')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleDeleteSSOProvider = async (id: string) => {
     if (!user || !activeTenant) return
-    if (!confirm('Are you sure you want to delete this SSO provider?')) return
+    if (!(await confirmDialog({ title: 'Delete SSO provider?', message: 'Users can no longer sign in through it.', confirmLabel: 'Delete', danger: true }))) return
     try {
       const res = await fetch(`/v1/auth/sso/providers/${id}`, {
         method: 'DELETE',
@@ -1407,10 +1426,10 @@ export default function App() {
         loadPhase12Data()
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Impersonation failed')
+        notify.error(d.error?.message || 'Impersonation failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1453,10 +1472,10 @@ export default function App() {
         setComplianceResult(d.data || null)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Compliance evaluation failed')
+        notify.error(d.error?.message || 'Compliance evaluation failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setComplianceLoading(false)
     }
@@ -1480,10 +1499,10 @@ export default function App() {
         setFCrDNSResult(d.data || null)
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'FCrDNS check failed')
+        notify.error(d.error?.message || 'FCrDNS check failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setFCrDNSChecking(false)
     }
@@ -1543,16 +1562,16 @@ export default function App() {
         loadInboundRoutes()
         setTimeout(() => setInboundActionMsg(null), 4000)
       } else {
-        alert(data.error?.message || 'Failed to create inbound route')
+        notify.error(data.error?.message || 'Failed to create inbound route')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleDeleteInboundRoute = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Are you sure you want to delete this inbound route?')) return
+    if (!(await confirmDialog({ title: 'Delete inbound route?', message: 'Mail for its addresses will be refused.', confirmLabel: 'Delete', danger: true }))) return
     try {
       const res = await fetch(`/v1/inbound/routes/${id}`, {
         method: 'DELETE',
@@ -1597,10 +1616,10 @@ export default function App() {
       if (res.ok) {
         setTestInboundResult(data)
       } else {
-        alert(data.error?.message || 'Failed to test route match')
+        notify.error(data.error?.message || 'Failed to test route match')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1795,16 +1814,16 @@ export default function App() {
         loadWebhooks()
         setWebhookActionMsg(`Created webhook endpoint with secret: ${data.data?.secret}`)
       } else {
-        alert(data.error?.message || 'Failed to create webhook')
+        notify.error(data.error?.message || 'Failed to create webhook')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleRotateWebhookSecret = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Rotate secret? Both old and new secrets will be signed for 24 hours to prevent dropped payloads.')) return
+    if (!(await confirmDialog({ title: 'Rotate webhook secret?', message: 'Payloads are signed with both the old and the new secret for 24 hours, so nothing is dropped while you update your endpoint.', confirmLabel: 'Rotate' }))) return
     try {
       const res = await fetch(`/v1/webhooks/${id}/rotate-secret`, {
         method: 'POST',
@@ -1815,10 +1834,10 @@ export default function App() {
         loadWebhooks()
         setWebhookActionMsg(`New Secret: ${data.data?.secret}. Both old and new secrets active until: ${new Date(data.overlap_expires_at).toLocaleString()}`)
       } else {
-        alert(data.error?.message || 'Failed to rotate secret')
+        notify.error(data.error?.message || 'Failed to rotate secret')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1832,13 +1851,14 @@ export default function App() {
       const data = await res.json()
       if (res.ok) {
         const del = data.delivery
-        alert(`Test Ping Dispatched!\nStatus Code: ${del?.status_code || 'Error'}\nDuration: ${del?.duration_ms}ms\nResponse: ${del?.response_body || del?.error_message || 'None'}`)
+        const show = del?.status_code && del.status_code < 300 ? notify.success : notify.warning
+        show(`Status: ${del?.status_code || 'error'} · ${del?.duration_ms ?? '?'} ms\nResponse: ${del?.response_body || del?.error_message || 'none'}`, 'Test ping sent')
         loadWebhooks()
       } else {
-        alert(data.error?.message || 'Ping failed')
+        notify.error(data.error?.message || 'Ping failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -1859,7 +1879,7 @@ export default function App() {
 
   const handleDeleteWebhook = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Delete this webhook endpoint?')) return
+    if (!(await confirmDialog({ title: 'Delete webhook endpoint?', message: 'Events will no longer be delivered to it.', confirmLabel: 'Delete', danger: true }))) return
     try {
       const res = await fetch(`/v1/webhooks/${id}`, {
         method: 'DELETE',
@@ -2008,7 +2028,7 @@ export default function App() {
 
   const handleResolveAbuse = async (id: string) => {
     if (!activeTenant || !user) return
-    const notes = prompt('Enter resolution notes:', 'Investigated and verified legitimate traffic')
+    const notes = await promptDialog({ title: 'Resolve abuse report', message: 'Resolution notes', defaultValue: 'Investigated and verified legitimate traffic', multiline: true, confirmLabel: 'Resolve' })
     if (notes === null) return
     try {
       const res = await fetch(`/v1/abuse-reports/${id}/resolve`, {
@@ -2027,7 +2047,7 @@ export default function App() {
 
   const handleEscalateAbuse = async (id: string) => {
     if (!activeTenant || !user) return
-    const notes = prompt('Enter escalation notes:', 'Malicious sending pattern detected')
+    const notes = await promptDialog({ title: 'Escalate abuse report', message: 'Escalation notes', defaultValue: 'Malicious sending pattern detected', multiline: true, confirmLabel: 'Escalate', danger: true })
     if (notes === null) return
     try {
       const res = await fetch(`/v1/abuse-reports/${id}/escalate`, {
@@ -2083,6 +2103,21 @@ export default function App() {
     } catch {}
   }
 
+  const loadMembers = async () => {
+    if (!activeTenant || !user) return
+    try {
+      const res = await fetch('/v1/tenant/members', {
+        headers: { 'X-Tenant-ID': activeTenant.id },
+      })
+      if (res.ok) {
+        const data = await res.json()
+        setMembers(data.data || [])
+      } else {
+        setMembers([]) // no users.read: the form still offers "me" and tenant-wide
+      }
+    } catch {}
+  }
+
   const loadSMTPCredentials = async () => {
     if (!activeTenant || !user) return
     try {
@@ -2134,10 +2169,10 @@ export default function App() {
         setSmtpNewAllowedCIDRs('')
         loadSMTPCredentials()
       } else {
-        alert(data.error?.message || 'Failed to create SMTP credential')
+        notify.error(data.error?.message || 'Failed to create SMTP credential')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setSmtpLoading(false)
     }
@@ -2166,10 +2201,10 @@ export default function App() {
         setDevNewAllowedFrom('')
         loadDevices()
       } else {
-        alert(data.error?.message || 'Failed to register device')
+        notify.error(data.error?.message || 'Failed to register device')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setDevLoading(false)
     }
@@ -2187,14 +2222,14 @@ export default function App() {
       })
       const data = await res.json()
       if (res.ok) {
-        alert(`Trusted network ${tnNewCIDR} added successfully`)
+        notify.success(`Trusted network ${tnNewCIDR} added.`)
         setTnNewCIDR('')
         setTnNewDesc('')
       } else {
-        alert(data.error?.message || 'Failed to add trusted network')
+        notify.error(data.error?.message || 'Failed to add trusted network')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setTnLoading(false)
     }
@@ -2248,42 +2283,42 @@ export default function App() {
         headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
-        alert(`Message ${id} scheduled for retry.`)
+        notify.success(`Message ${id} scheduled for retry.`)
         loadMessages()
         setInspectorOpen(false)
       } else {
         const data = await res.json()
-        alert(data.error?.message || 'Failed to retry message')
+        notify.error(data.error?.message || 'Failed to retry message')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleCancelMessage = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm(`Are you sure you want to cancel message ${id}?`)) return
+    if (!(await confirmDialog({ title: 'Cancel this message?', message: `Message ${id} will not be sent to recipients it has not reached yet.`, confirmLabel: 'Cancel message', cancelLabel: 'Keep', danger: true }))) return
     try {
       const res = await fetch(`/v1/messages/${id}/cancel`, {
         method: 'POST',
         headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
-        alert(`Message ${id} cancelled.`)
+        notify.success(`Message ${id} cancelled.`)
         loadMessages()
         setInspectorOpen(false)
       } else {
         const data = await res.json()
-        alert(data.error?.message || 'Failed to cancel message')
+        notify.error(data.error?.message || 'Failed to cancel message')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
   const handleRotateDKIM = async () => {
     if (!activeTenant || !user || !selectedDomain) return
-    if (!confirm(`Rotate DKIM key for ${selectedDomain.name}? A new 2048-bit key will be generated.`)) return
+    if (!(await confirmDialog({ title: `Rotate DKIM key for ${selectedDomain.name}?`, message: 'A new 2048-bit key is generated. Publish its DNS record, then verify, before it signs mail.', confirmLabel: 'Rotate key' }))) return
     setRotateLoading(true)
     try {
       const res = await fetch(`/v1/domains/${selectedDomain.id}/dkim/rotate`, {
@@ -2294,12 +2329,12 @@ export default function App() {
       if (res.ok) {
         setRotateResult(data)
         loadDomains()
-        alert(data.message || 'DKIM rotation initiated successfully!')
+        notify.success(data.message || 'DKIM rotation started.')
       } else {
-        alert(data.error?.message || 'Failed to rotate DKIM key')
+        notify.error(data.error?.message || 'Failed to rotate DKIM key')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setRotateLoading(false)
     }
@@ -2366,7 +2401,7 @@ export default function App() {
         loadSuppressions()
       } else {
         const d = await res.json()
-        alert(d.error?.message || 'Failed to create suppression')
+        notify.error(d.error?.message || 'Failed to create suppression')
       }
     } catch {}
   }
@@ -2399,18 +2434,23 @@ export default function App() {
           name: newKeyName,
           environment: newKeyEnv,
           scopes: ['send.email', 'messages.read'],
+          allowed_domains: newKeyDomains.length > 0 ? newKeyDomains : undefined,
+          user_id: newKeyUser || undefined,
         }),
       })
       const data = await res.json()
       if (res.ok) {
         setCreatedSecret(data.token)
         setNewKeyName('')
+        setNewKeyDomains([])
+        setNewKeyUser('')
+        notify.success('Copy the key now: it is shown only once.', 'API key created')
         loadAPIKeys()
       } else {
-        alert(data.error?.message || 'Failed to create API key')
+        notify.error(data.error?.message || 'Failed to create API key')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setKeyLoading(false)
     }
@@ -2418,7 +2458,7 @@ export default function App() {
 
   const handleRevokeAPIKey = async (id: string) => {
     if (!activeTenant || !user) return
-    if (!confirm('Are you sure you want to revoke this API key immediately?')) return
+    if (!(await confirmDialog({ title: 'Revoke API key?', message: 'Applications using it are refused immediately. This cannot be undone.', confirmLabel: 'Revoke', danger: true }))) return
     try {
       const res = await fetch(`/v1/api-keys/${id}`, {
         method: 'DELETE',
@@ -2488,10 +2528,10 @@ export default function App() {
         loadTemplates()
       } else {
         const data = await res.json()
-        alert(data.error?.message || 'Failed to create template')
+        notify.error(data.error?.message || 'Failed to create template')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     }
   }
 
@@ -2511,10 +2551,10 @@ export default function App() {
       if (res.ok) {
         setRenderedPreview(data)
       } else {
-        alert(data.error?.message || 'Failed to render preview')
+        notify.error(data.error?.message || 'Failed to render preview')
       }
     } catch (err: any) {
-      alert('Invalid JSON variables: ' + err.message)
+      notify.error(err.message, 'Invalid JSON variables')
     }
   }
 
@@ -2555,10 +2595,10 @@ export default function App() {
           handleSelectDomain(data.domain)
         }
       } else {
-        alert(data.error?.message || 'Failed to add domain')
+        notify.error(data.error?.message || 'Failed to add domain')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setAddDomainLoading(false)
     }
@@ -2579,10 +2619,10 @@ export default function App() {
         setDomainRecords(data.dns_results || [])
         loadDomains()
       } else {
-        alert(data.error?.message || 'Verification check failed')
+        notify.error(data.error?.message || 'Verification check failed')
       }
     } catch (err: any) {
-      alert(err.message)
+      notify.error(err.message)
     } finally {
       setVerifyLoading(false)
     }
@@ -3804,7 +3844,7 @@ export default function App() {
                           </span>
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Publish these TXT &amp; CNAME records in your DNS provider (Cloudflare, Route53, etc.)
+                          Publish these TXT, MX &amp; CNAME records at your DNS provider, download them as a zone file, or publish them to Cloudflare in one step.
                         </p>
                       </div>
                       <div className="flex items-center space-x-2">
@@ -3825,6 +3865,24 @@ export default function App() {
                         </button>
                       </div>
                     </div>
+
+                    {activeTenant && (
+                      <DomainDNSTools
+                        key={selectedDomain.id}
+                        domain={selectedDomain}
+                        tenantId={activeTenant.id}
+                        onDomainChange={(d) => {
+                          setSelectedDomain(d)
+                          loadDomains()
+                        }}
+                        onDeleted={() => {
+                          setSelectedDomain(null)
+                          setDomainRecords([])
+                          loadDomains()
+                        }}
+                        onVerify={handleVerifyDomain}
+                      />
+                    )}
 
                     {rotateResult && (
                       <div className="p-4 bg-indigo-500/10 border border-indigo-500/30 rounded-xl space-y-2">
@@ -3855,6 +3913,11 @@ export default function App() {
                                 {r.record_type}
                               </span>
                               <code className="text-xs text-sky-600 dark:text-sky-400 font-mono font-bold select-all">{r.name}</code>
+                              {r.record_type === 'MX' && (
+                                <span className="px-2 py-0.5 bg-slate-200/60 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 font-mono text-[11px] rounded">
+                                  priority {r.priority || 10}
+                                </span>
+                              )}
                               <span
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
                                   r.status === 'pass'
@@ -3893,7 +3956,7 @@ export default function App() {
                             <button
                               onClick={() => {
                                 navigator.clipboard.writeText(r.name)
-                                alert('Host / Name copied to clipboard!')
+                                notify.success('Host name copied to clipboard.')
                               }}
                               className="btn-secondary text-xs px-3 py-1.5"
                               title="Copy record host/name"
@@ -3903,7 +3966,7 @@ export default function App() {
                             <button
                               onClick={() => {
                                 navigator.clipboard.writeText(r.expected_value)
-                                alert('Value copied to clipboard!')
+                                notify.success('Value copied to clipboard.')
                               }}
                               className="btn-secondary text-xs px-3 py-1.5"
                               title="Copy record value"
@@ -3999,7 +4062,7 @@ export default function App() {
                       <button
                         onClick={() => {
                           navigator.clipboard.writeText(createdSecret)
-                          alert('Copied to clipboard!')
+                          notify.success('API key copied to clipboard.')
                         }}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium transition-colors"
                       >
@@ -4049,6 +4112,60 @@ export default function App() {
                       {keyLoading ? 'Generating...' : 'Generate API Key'}
                     </button>
                   </form>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4 pt-4 border-t border-slate-800">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-400 mb-1">Belongs to</label>
+                      <select
+                        value={newKeyUser}
+                        onChange={(e) => setNewKeyUser(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 text-slate-200 text-sm px-3 py-2 rounded-lg focus:ring-indigo-500 focus:border-indigo-500"
+                      >
+                        <option value="">Whole tenant (not tied to a user)</option>
+                        <option value="me">Me ({user?.email})</option>
+                        {members
+                          .filter((m) => m.user_id !== user?.id && (!m.status || m.status === 'active'))
+                          .map((m) => (
+                            <option key={m.user_id} value={m.user_id}>
+                              {m.email} · {m.role_id.replace(/^role_/, '').replace(/_/g, ' ')}
+                            </option>
+                          ))}
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        A user's key stops working when they are suspended or leave the tenant, and can never do more than their role allows.
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-400 mb-1">Sending domains</label>
+                      {domains.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-2">Add a domain first to limit keys to it.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {domains.map((d) => {
+                            const on = newKeyDomains.includes(d.name)
+                            return (
+                              <button
+                                key={d.id}
+                                type="button"
+                                aria-pressed={on}
+                                onClick={() => setNewKeyDomains(on ? newKeyDomains.filter((x) => x !== d.name) : [...newKeyDomains, d.name])}
+                                className={`px-2.5 py-1 rounded-full text-xs font-mono border transition-colors ${
+                                  on
+                                    ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
+                                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {on ? '✓ ' : ''}{d.name}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {newKeyDomains.length === 0 ? 'None selected: the key can send from every domain of the tenant.' : `The key can only send from ${newKeyDomains.join(', ')}.`}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 {/* API Keys Table */}
@@ -4065,9 +4182,13 @@ export default function App() {
                     { header: 'Last 4', key: 'last_four' },
                     { header: 'Environment', key: 'environment' },
                     { header: 'Scopes', key: 'scopes' },
+                    { header: 'User', key: 'user' },
+                    { header: 'Allowed Domains', key: 'allowed_domains' },
                     { header: 'Created', key: 'created_at' },
                   ]}
                   exportFormatter={(k) => ({
+                    user: k.user_email || k.user_id || 'Whole tenant',
+                    allowed_domains: k.allowed_domains && k.allowed_domains.length > 0 ? k.allowed_domains.join(', ') : 'Any',
                     name: k.name,
                     prefix: k.prefix,
                     last_four: k.last_four,
@@ -4085,6 +4206,7 @@ export default function App() {
                           <th className="p-4">Prefix / Last 4</th>
                           <th className="p-4">Environment</th>
                           <th className="p-4">Scopes</th>
+                          <th className="p-4">Restrictions</th>
                           <th className="p-4">Created</th>
                           <th className="p-4 text-right">Actions</th>
                         </tr>
@@ -4109,6 +4231,20 @@ export default function App() {
                             </td>
                             <td className="p-4 text-xs text-slate-400">
                               {k.scopes ? k.scopes.join(', ') : 'send.email'}
+                            </td>
+                            <td className="p-4 text-xs text-slate-400 space-y-0.5">
+                              <div>
+                                <span className="text-slate-500">User: </span>
+                                {k.user_id ? <span className="text-slate-200">{k.user_email || k.user_id}</span> : 'whole tenant'}
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Domains: </span>
+                                {k.allowed_domains && k.allowed_domains.length > 0 ? (
+                                  <span className="font-mono text-slate-200">{k.allowed_domains.join(', ')}</span>
+                                ) : (
+                                  'any'
+                                )}
+                              </div>
                             </td>
                             <td className="p-4 text-slate-400 text-xs">
                               {new Date(k.created_at).toLocaleDateString()}

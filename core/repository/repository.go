@@ -59,6 +59,7 @@ type Repository interface {
 	// RBAC & Memberships
 	AddTenantMembership(ctx context.Context, membership *domain.TenantMembership) error
 	GetTenantMembership(ctx context.Context, tenantID, userID string) (*domain.TenantMembership, error)
+	ListTenantMemberships(ctx context.Context, tenantID string) ([]*domain.TenantMembership, error)
 	GetRole(ctx context.Context, roleID string) (*domain.Role, error)
 	GetRolePermissions(ctx context.Context, roleID string) ([]string, error)
 	AssignPermissionToRole(ctx context.Context, roleID, permissionID string) error
@@ -185,6 +186,10 @@ type Repository interface {
 	SaveUnmatchedBounce(ctx context.Context, bounce *domain.UnmatchedBounce) error
 	ListUnmatchedBounces(ctx context.Context, limit int) ([]*domain.UnmatchedBounce, error)
 	SaveAbuseReport(ctx context.Context, report *domain.AbuseReport) error
+	// SaveDMARCReport stores an aggregate report; one already stored (same reporter, report ID
+	// and domain) is replaced, so a re-sent report is not counted twice.
+	SaveDMARCReport(ctx context.Context, report *domain.DMARCReport) error
+	ListDMARCReports(ctx context.Context, tenantID, domainID string, limit int) ([]*domain.DMARCReport, error)
 	ListAbuseReports(ctx context.Context, status string, limit int) ([]*domain.AbuseReport, error)
 	GetAbuseReport(ctx context.Context, id string) (*domain.AbuseReport, error)
 	UpdateAbuseReportStatus(ctx context.Context, id, status string, notes *string) error
@@ -193,6 +198,10 @@ type Repository interface {
 	SavePostmasterSnapshot(ctx context.Context, snap *domain.PostmasterSnapshot) error
 	ListPostmasterSnapshots(ctx context.Context, domainID string, limit int) ([]*domain.PostmasterSnapshot, error)
 	GetRecipientByTokenOrID(ctx context.Context, tokenOrID string) (*domain.MessageRecipient, *domain.Message, error)
+	// FindRecipientByAddress returns the most recent recipient row for an address. With a tenant
+	// ID it looks only in that tenant; without one it answers only when a single tenant has sent
+	// to the address, so a bounce or complaint is never pinned on the wrong tenant.
+	FindRecipientByAddress(ctx context.Context, tenantID, address string) (*domain.MessageRecipient, *domain.Message, error)
 
 	// Phase 7: Analytics & Reporting
 	RecordAnalyticsEvent(ctx context.Context, tenantID, eventType string, streamID, domainID *string, provider, campaignTag string, latencySec float64, occurredAt time.Time) error
@@ -351,6 +360,7 @@ type MemoryRepository struct {
 	fblReports       []*domain.FBLReport
 	unmatchedBounces []*domain.UnmatchedBounce
 	abuseReports     map[string]*domain.AbuseReport
+	dmarcReports     map[string]*domain.DMARCReport
 	ipReputations    []*domain.IPReputationSnapshot
 	postmasterSnaps  []*domain.PostmasterSnapshot
 
@@ -430,6 +440,7 @@ func NewMemoryRepository() *MemoryRepository {
 		fblReports:       make([]*domain.FBLReport, 0),
 		unmatchedBounces: make([]*domain.UnmatchedBounce, 0),
 		abuseReports:     make(map[string]*domain.AbuseReport),
+		dmarcReports:     make(map[string]*domain.DMARCReport),
 		ipReputations:    make([]*domain.IPReputationSnapshot, 0),
 		postmasterSnaps:  make([]*domain.PostmasterSnapshot, 0),
 		analyticsRollups: make([]*domain.AnalyticsRollup, 0),
@@ -572,6 +583,7 @@ type RepositorySnapshot struct {
 	FBLReports            []*domain.FBLReport                    `json:"fbl_reports,omitempty"`
 	UnmatchedBounces      []*domain.UnmatchedBounce              `json:"unmatched_bounces,omitempty"`
 	AbuseReports          map[string]*domain.AbuseReport         `json:"abuse_reports,omitempty"`
+	DMARCReports          map[string]*domain.DMARCReport         `json:"dmarc_reports,omitempty"`
 	IPReputations         []*domain.IPReputationSnapshot         `json:"ip_reputations,omitempty"`
 	PostmasterSnaps       []*domain.PostmasterSnapshot           `json:"postmaster_snaps,omitempty"`
 	AnalyticsRollups      []*domain.AnalyticsRollup              `json:"analytics_rollups,omitempty"`
@@ -752,6 +764,7 @@ func (m *MemoryRepository) snapshotLocked() *RepositorySnapshot {
 		FBLReports:            m.fblReports,
 		UnmatchedBounces:      m.unmatchedBounces,
 		AbuseReports:          m.abuseReports,
+		DMARCReports:          m.dmarcReports,
 		IPReputations:         m.ipReputations,
 		PostmasterSnaps:       m.postmasterSnaps,
 		AnalyticsRollups:      m.analyticsRollups,
@@ -841,9 +854,29 @@ func (m *MemoryRepository) loadStateLocked() error {
 			m.users[k] = u
 		}
 	}
+	// Built-in roles and permissions come from this version's defaults (already seeded): a saved
+	// copy only adds custom ones, so permissions a newer version grants reach existing installs.
+	seededRoles, seededPerms, seededRolePerms := m.roles, m.permissions, m.rolePerms
 	if snap.Roles != nil { m.roles = snap.Roles }
 	if snap.Permissions != nil { m.permissions = snap.Permissions }
 	if snap.RolePerms != nil { m.rolePerms = snap.RolePerms }
+	for id, r := range seededRoles {
+		m.roles[id] = r
+	}
+	for id, p := range seededPerms {
+		m.permissions[id] = p
+	}
+	for roleID, perms := range seededRolePerms {
+		have := map[string]bool{}
+		for _, p := range m.rolePerms[roleID] {
+			have[p] = true
+		}
+		for _, p := range perms {
+			if !have[p] {
+				m.rolePerms[roleID] = append(m.rolePerms[roleID], p)
+			}
+		}
+	}
 	if snap.Memberships != nil { m.memberships = snap.Memberships }
 	if snap.AuditLogs != nil { m.auditLogs = snap.AuditLogs }
 	if snap.Settings != nil { m.settings = snap.Settings }
@@ -909,6 +942,7 @@ func (m *MemoryRepository) loadStateLocked() error {
 	if snap.FBLReports != nil { m.fblReports = snap.FBLReports }
 	if snap.UnmatchedBounces != nil { m.unmatchedBounces = snap.UnmatchedBounces }
 	if snap.AbuseReports != nil { m.abuseReports = snap.AbuseReports }
+	if snap.DMARCReports != nil { m.dmarcReports = snap.DMARCReports }
 	if snap.IPReputations != nil { m.ipReputations = snap.IPReputations }
 	if snap.PostmasterSnaps != nil { m.postmasterSnaps = snap.PostmasterSnaps }
 	if snap.AnalyticsRollups != nil { m.analyticsRollups = snap.AnalyticsRollups }
@@ -995,7 +1029,7 @@ func (m *MemoryRepository) seedDefaults() {
 	}
 	tenantPerms := []string{
 		"tenants.read", "tenants.write", "users.read", "users.write", "users.invite",
-		"domains.read", "domains.write", "domains.verify", "domains.dkim.rotate",
+		"domains.read", "domains.write", "domains.verify", "domains.dkim.rotate", "domains.delete",
 		"streams.read", "streams.write", "api_keys.read", "api_keys.create", "api_keys.revoke",
 		"smtp_credentials.read", "smtp_credentials.create", "smtp_credentials.revoke",
 		"send.email", "messages.read", "messages.body.read", "messages.retry", "messages.export", "messages.cancel",
@@ -1344,6 +1378,20 @@ func (m *MemoryRepository) GetTenantMembership(ctx context.Context, tenantID, us
 		return nil, ErrNotFound
 	}
 	return mem, nil
+}
+
+func (m *MemoryRepository) ListTenantMemberships(ctx context.Context, tenantID string) ([]*domain.TenantMembership, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var out []*domain.TenantMembership
+	for _, mem := range m.memberships {
+		if mem.TenantID == tenantID {
+			out = append(out, mem)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
 }
 
 func (m *MemoryRepository) GetRole(ctx context.Context, roleID string) (*domain.Role, error) {
@@ -2675,6 +2723,50 @@ func (r *MemoryRepository) SaveAbuseReport(ctx context.Context, report *domain.A
 	return nil
 }
 
+func dmarcReportKey(rep *domain.DMARCReport) string {
+	return strings.ToLower(rep.OrgName + "\x00" + rep.ReportID + "\x00" + rep.Domain)
+}
+
+func (r *MemoryRepository) SaveDMARCReport(ctx context.Context, report *domain.DMARCReport) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := dmarcReportKey(report)
+	for id, old := range r.dmarcReports {
+		if dmarcReportKey(old) == key {
+			report.ID = old.ID
+			delete(r.dmarcReports, id)
+			break
+		}
+	}
+	if report.ID == "" {
+		b := make([]byte, 12)
+		_, _ = rand.Read(b)
+		report.ID = "dmarc_" + hex.EncodeToString(b)
+	}
+	r.dmarcReports[report.ID] = report
+	r.markDirtyLocked()
+	return nil
+}
+
+func (r *MemoryRepository) ListDMARCReports(ctx context.Context, tenantID, domainID string, limit int) ([]*domain.DMARCReport, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if limit <= 0 {
+		limit = 100
+	}
+	var res []*domain.DMARCReport
+	for _, rep := range r.dmarcReports {
+		if rep.TenantID == tenantID && (domainID == "" || rep.DomainID == domainID) {
+			res = append(res, rep)
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].DateEnd.After(res[j].DateEnd) })
+	if len(res) > limit {
+		res = res[:limit]
+	}
+	return res, nil
+}
+
 func (r *MemoryRepository) ListAbuseReports(ctx context.Context, status string, limit int) ([]*domain.AbuseReport, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -2789,13 +2881,22 @@ func (r *MemoryRepository) GetRecipientByTokenOrID(ctx context.Context, tokenOrI
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	// Exact recipient ID or stored VERP token first; an address only when nothing else matched,
+	// and then the newest recipient row rather than whichever the map yields first.
+	var byAddr *domain.MessageRecipient
+	var byAddrMsg *domain.Message
 	for msgID, rcpts := range r.recipients {
 		for _, rcpt := range rcpts {
-			if rcpt.ID == tokenOrID || rcpt.Address == tokenOrID {
-				msg := r.messages[msgID]
-				return rcpt, msg, nil
+			if rcpt.ID == tokenOrID || (rcpt.VERPToken != nil && *rcpt.VERPToken == tokenOrID) {
+				return rcpt, r.messages[msgID], nil
+			}
+			if strings.EqualFold(rcpt.Address, tokenOrID) && (byAddr == nil || rcpt.CreatedAt.After(byAddr.CreatedAt)) {
+				byAddr, byAddrMsg = rcpt, r.messages[msgID]
 			}
 		}
+	}
+	if byAddr != nil {
+		return byAddr, byAddrMsg, nil
 	}
 
 	// Also check if tokenOrID matches message ID
@@ -2807,6 +2908,40 @@ func (r *MemoryRepository) GetRecipientByTokenOrID(ctx context.Context, tokenOrI
 	}
 
 	return nil, nil, errors.New("recipient or message not found")
+}
+
+func (r *MemoryRepository) FindRecipientByAddress(ctx context.Context, tenantID, address string) (*domain.MessageRecipient, *domain.Message, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	address = strings.ToLower(strings.TrimSpace(address))
+	if address == "" {
+		return nil, nil, errors.New("recipient not found")
+	}
+	var best *domain.MessageRecipient
+	var bestMsg *domain.Message
+	tenants := map[string]bool{}
+	for msgID, rcpts := range r.recipients {
+		for _, rcpt := range rcpts {
+			if !strings.EqualFold(rcpt.Address, address) {
+				continue
+			}
+			if tenantID != "" && rcpt.TenantID != tenantID {
+				continue
+			}
+			tenants[rcpt.TenantID] = true
+			if best == nil || rcpt.CreatedAt.After(best.CreatedAt) {
+				best, bestMsg = rcpt, r.messages[msgID]
+			}
+		}
+	}
+	if best == nil {
+		return nil, nil, errors.New("recipient not found")
+	}
+	if len(tenants) > 1 {
+		return nil, nil, errors.New("address is a recipient in more than one tenant")
+	}
+	return best, bestMsg, nil
 }
 
 // Phase 7: Analytics & Reporting Methods

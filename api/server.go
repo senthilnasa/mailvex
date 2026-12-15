@@ -105,6 +105,9 @@ func (s *Server) setupRoutes() {
 		middleware.RequirePermission(s.repo, "tenants.write")(http.HandlerFunc(apiHandler.CreateTenantHandler)),
 	))
 	s.mux.Handle("GET /v1/audit-logs", authMiddleware(http.HandlerFunc(apiHandler.ListAuditLogsHandler)))
+	s.mux.Handle("GET /v1/tenant/members", authMiddleware(
+		middleware.RequirePermission(s.repo, "users.read")(http.HandlerFunc(apiHandler.ListTenantMembersHandler)),
+	))
 
 	// Phase 2: Domains & DNS Handlers
 	s.mux.Handle("GET /v1/domains", authMiddleware(
@@ -123,6 +126,32 @@ func (s *Server) setupRoutes() {
 	))
 	s.mux.Handle("POST /v1/domains/{id}/dkim/rotate", authMiddleware(
 		middleware.RequirePermission(s.repo, "domains.dkim.rotate")(http.HandlerFunc(apiHandler.RotateDKIMHandler)),
+	))
+	s.mux.Handle("PATCH /v1/domains/{id}", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.write")(http.HandlerFunc(apiHandler.UpdateDomainHandler)),
+	))
+	s.mux.Handle("DELETE /v1/domains/{id}", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.delete")(http.HandlerFunc(apiHandler.DeleteDomainHandler)),
+	))
+
+	// DNS records: download as a zone file, check an exported zone, publish to a DNS provider
+	s.mux.Handle("GET /v1/domains/{id}/dns/export", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.read")(http.HandlerFunc(apiHandler.ExportDNSRecordsHandler)),
+	))
+	s.mux.Handle("POST /v1/domains/{id}/dns/import", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.read")(http.HandlerFunc(apiHandler.ImportDNSRecordsHandler)),
+	))
+	s.mux.Handle("POST /v1/domains/{id}/dns/push", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.write")(http.HandlerFunc(apiHandler.PushDNSRecordsHandler)),
+	))
+	s.mux.Handle("GET /v1/domains/{id}/dmarc-reports", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.read")(http.HandlerFunc(apiHandler.ListDMARCReportsHandler)),
+	))
+	// For a TLS proxy issuing certificates on demand for track.<domain> (no auth: it says only
+	// whether a name is a verified tracking host).
+	s.mux.HandleFunc("GET /internal/tls/ask", apiHandler.TLSAskHandler)
+	s.mux.Handle("GET /v1/dns/providers", authMiddleware(
+		middleware.RequirePermission(s.repo, "domains.read")(http.HandlerFunc(apiHandler.ListDNSProvidersHandler)),
 	))
 
 	// Phase 2: Message Streams Handlers
@@ -225,7 +254,7 @@ func (s *Server) setupRoutes() {
 	))
 
 	// Phase 5: RFC 8058 One-Click & Hosted Unsubscribe Endpoints (§17.3)
-	unsubHandler := handlers.NewUnsubscribeHandler(s.repo, []byte("mailvex-unsubscribe-token-secret"))
+	unsubHandler := handlers.NewUnsubscribeHandler(s.repo, nil)
 	s.mux.HandleFunc("POST /u/{token}", unsubHandler.HandleOneClick)
 	s.mux.HandleFunc("GET /u/{token}", unsubHandler.HandleHostedPage)
 

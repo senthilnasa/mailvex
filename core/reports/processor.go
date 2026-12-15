@@ -48,10 +48,10 @@ type ReportProcessor struct {
 
 func NewReportProcessor(repo repository.Repository, verpSecret, unsubSecret []byte) *ReportProcessor {
 	if len(verpSecret) == 0 {
-		verpSecret = []byte("mailvex-default-verp-secret-key-32b")
+		verpSecret = crypto.DeriveKey("verp")
 	}
 	if len(unsubSecret) == 0 {
-		unsubSecret = []byte("mailvex-unsubscribe-token-secret")
+		unsubSecret = crypto.DeriveKey("unsubscribe")
 	}
 	return &ReportProcessor{
 		repo:        repo,
@@ -105,13 +105,16 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 	var rcpt *domain.MessageRecipient
 	var msg *domain.Message
 
-	if rcptID != "" {
+	// A recipient ID from a verified VERP token, or a token stored on the recipient (mail sent
+	// before tokens carried the ID). Never an address here: that would match any tenant.
+	if rcptID != "" && !strings.Contains(rcptID, "@") {
 		rcpt, msg, _ = p.repo.GetRecipientByTokenOrID(ctx, rcptID)
 	}
 
-	// If still not resolved, try finding recipient by parsed address
+	// Last resort: the failed address from the report, looked up in the tenant that owns the
+	// domain the bounce was sent to (bounce.<domain> or <domain>).
 	if rcpt == nil && parsed.RecipientAddr != "" {
-		rcpt, msg, _ = p.repo.GetRecipientByTokenOrID(ctx, parsed.RecipientAddr)
+		rcpt, msg, _ = p.repo.FindRecipientByAddress(ctx, p.tenantForEnvelope(ctx, envelopeRcpt), parsed.RecipientAddr)
 	}
 
 	// 3. If recipient cannot be identified, store in unmatched_bounces (§18.1)
@@ -217,8 +220,8 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 		}
 		_ = p.repo.RecordAnalyticsEvent(ctx, rcpt.TenantID, "hard_bounce", streamIDPtr, domainIDPtr, rcpt.AddressDomain, campaignTag, 0, now)
 	} else {
-		// Soft bounce / deferred
-		_ = p.repo.UpdateRecipientDelivery(ctx, rcpt.ID, "deferred", rcpt.Attempts+1, &parsed.Status, &parsed.DiagnosticCode, nil, nil, nil, nil)
+		// Delayed: a remote MTA accepted the message from us and is still retrying. The status
+		// stays as it is; setting it back to deferred would make our worker send a second copy.
 		p.recordEvent(ctx, &domain.MessageEvent{
 			ID:          crypto.NewULID(crypto.PrefixEvent),
 			TenantID:    rcpt.TenantID,
@@ -258,6 +261,23 @@ func (p *ReportProcessor) ProcessInboundDSN(ctx context.Context, rawMIME []byte,
 		Classification: parsed.Classification,
 		Suppressed:     suppressed,
 	}, nil
+}
+
+// tenantForEnvelope finds the tenant that owns the domain a bounce was addressed to
+// (bounce+token@bounce.example.com or @example.com), or "" when no tenant does.
+func (p *ReportProcessor) tenantForEnvelope(ctx context.Context, envelopeRcpt string) string {
+	addr := strings.Trim(strings.TrimSpace(envelopeRcpt), "<>")
+	at := strings.LastIndex(addr, "@")
+	if at == -1 {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(addr[at+1:], "."))
+	for _, name := range []string{host, strings.TrimPrefix(host, "bounce.")} {
+		if dom, err := p.repo.GetDomainByName(ctx, name); err == nil && dom != nil {
+			return dom.TenantID
+		}
+	}
+	return ""
 }
 
 // ProcessInboundARF processes an inbound RFC 5965 ARF feedback report (§18.1)

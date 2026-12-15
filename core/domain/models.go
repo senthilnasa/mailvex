@@ -101,6 +101,10 @@ type Domain struct {
 	Type           string     `json:"type"` // "public" or "local"
 	Status         string     `json:"status"` // "pending", "verifying", "verified", "degraded", "suspended", "disabled"
 	OwnershipToken string     `json:"ownership_token"`
+	// Tracking defaults for mail from this domain: used when an API send leaves track_opens /
+	// track_clicks out, and for all mail submitted over SMTP.
+	TrackOpens     bool       `json:"track_opens"`
+	TrackClicks    bool       `json:"track_clicks"`
 	DegradedAt     *time.Time `json:"degraded_at,omitempty"`
 	VerifiedAt     *time.Time `json:"verified_at,omitempty"`
 	LastCheckedAt  *time.Time `json:"last_checked_at,omitempty"`
@@ -135,6 +139,7 @@ type DNSRecord struct {
 	RecordType    string     `json:"record_type"` // TXT, CNAME, MX
 	Name          string     `json:"name"`
 	ExpectedValue string     `json:"expected_value"`
+	Priority      int        `json:"priority,omitempty"` // MX only
 	ObservedValue *string    `json:"observed_value,omitempty"`
 	Status        string     `json:"status"` // pending, pass, warning, fail
 	ErrorMessage  *string    `json:"error_message,omitempty"`
@@ -295,6 +300,10 @@ type APIKey struct {
 	AllowedDomains []string   `json:"allowed_domains,omitempty"`
 	AllowedCIDRs   []string   `json:"allowed_cidrs,omitempty"`
 	StreamID       *string    `json:"stream_id,omitempty"`
+	// UserID binds the key to a user: it works only while that user is active and a member of the
+	// tenant, and never with more permissions than the user's role. Nil: a tenant-wide key.
+	UserID         *string    `json:"user_id,omitempty"`
+	CreatedBy      *string    `json:"created_by,omitempty"`
 	RateLimit      int        `json:"rate_limit"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
@@ -949,4 +958,35 @@ type TLSCheckResult struct {
 	Details            string    `json:"details"`
 }
 
+// DMARCReport is one DMARC aggregate (rua) report a mailbox provider sent about a domain's mail.
+type DMARCReport struct {
+	ID         string           `json:"id"`
+	TenantID   string           `json:"tenant_id"`
+	DomainID   string           `json:"domain_id"`
+	Domain     string           `json:"domain"`
+	OrgName    string           `json:"org_name"`
+	ReportID   string           `json:"report_id"`
+	Email      string           `json:"email,omitempty"`
+	DateBegin  time.Time        `json:"date_begin"`
+	DateEnd    time.Time        `json:"date_end"`
+	Policy     string           `json:"policy"` // p= published when the report was made
+	Messages   int              `json:"messages"`
+	Passed     int              `json:"passed"`     // DKIM or SPF aligned and passing: DMARC pass
+	Failed     int              `json:"failed"`     // DMARC fail
+	Quarantine int              `json:"quarantine"` // disposition applied by the receiver
+	Rejected   int              `json:"rejected"`
+	Rows       []DMARCReportRow `json:"rows"`
+	ReceivedAt time.Time        `json:"received_at"`
+}
 
+// DMARCReportRow is one source IP's results in an aggregate report.
+type DMARCReportRow struct {
+	SourceIP    string `json:"source_ip"`
+	Count       int    `json:"count"`
+	Disposition string `json:"disposition"`
+	DKIM        string `json:"dkim"` // policy-evaluated (aligned) result
+	SPF         string `json:"spf"`
+	HeaderFrom  string `json:"header_from"`
+	DKIMDomain  string `json:"dkim_domain,omitempty"`
+	SPFDomain   string `json:"spf_domain,omitempty"`
+}
