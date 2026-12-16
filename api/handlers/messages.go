@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/senthilnasa/mailvex/api/middleware"
 	"github.com/senthilnasa/mailvex/core/auth"
 	"github.com/senthilnasa/mailvex/core/domain"
+	mvxmime "github.com/senthilnasa/mailvex/core/mime"
 )
 
 // ListMessagesHandler lists messages with cursor-based pagination and filters
@@ -118,7 +120,10 @@ func (a *API) GetMessageEventsHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetMessageBodyHandler retrieves stored body (HTML and Text)
+// GetMessageBodyHandler returns a message's content for the inspector: "body" is the stored
+// source (the MIME message, or for old API sends the text and HTML stored together), and "html",
+// "text", "headers" and "attachments" are that source decoded for display. A support session
+// sees none of the content.
 func (a *API) GetMessageBodyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	tenantID, _ := r.Context().Value(middleware.TenantIDKey).(string)
@@ -130,29 +135,73 @@ func (a *API) GetMessageBodyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if msg.BodyRef == nil {
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"id":   msg.ID,
-			"body": "",
-		})
+	resp := map[string]interface{}{
+		"id":          msg.ID,
+		"body":        "",
+		"masked":      false,
+		"source":      "none",
+		"size":        0,
+		"html":        "",
+		"text":        "",
+		"headers":     []mvxmime.Header{},
+		"attachments": []mvxmime.AttachmentInfo{},
+	}
+
+	// The MIME message is the full content (SMTP mail has nothing else); the body blob is kept
+	// longer by retention, so it is the fallback.
+	var raw []byte
+	source := ""
+	if msg.RawMIMERef != nil {
+		if b, err := a.storage.Get(r.Context(), *msg.RawMIMERef); err == nil && len(b) > 0 {
+			raw, source = b, "mime"
+		}
+	}
+	if raw == nil && msg.BodyRef != nil {
+		if b, err := a.storage.Get(r.Context(), *msg.BodyRef); err == nil {
+			raw, source = b, "body"
+		}
+	}
+	if raw == nil {
+		if msg.RawMIMERef != nil || msg.BodyRef != nil {
+			http.Error(w, `{"error":{"code":"body_not_found","message":"Message body not found or retention expired"}}`, http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 
-	rawBody, err := a.storage.Get(r.Context(), *msg.BodyRef)
-	if err != nil {
-		http.Error(w, `{"error":{"code":"body_not_found","message":"Message body not found or retention expired"}}`, http.StatusNotFound)
-		return
-	}
-
-	bodyStr := string(rawBody)
 	isSupport, _ := r.Context().Value(middleware.IsSupportRoleKey).(bool)
-	bodyStr = auth.MaskMessageBody(bodyStr, isSupport)
+	resp["masked"], resp["source"], resp["size"] = isSupport, source, len(raw)
+	if isSupport {
+		notice := auth.MaskMessageBody(string(raw), true)
+		resp["body"], resp["text"] = notice, notice
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	resp["body"] = string(raw)
 
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"id":     msg.ID,
-		"body":   bodyStr,
-		"masked": isSupport,
-	})
+	if source == "mime" {
+		if content, err := mvxmime.Extract(raw); err == nil {
+			resp["html"], resp["text"] = content.HTML, content.Text
+			resp["headers"], resp["attachments"] = content.Headers, content.Attachments
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+	}
+	// The older body blob: the text, a newline, then the HTML.
+	text, html := string(raw), ""
+	if i := strings.Index(text, "\n<"); i >= 0 && looksLikeHTML(text[i+1:]) {
+		text, html = text[:i], text[i+1:]
+	} else if looksLikeHTML(text) {
+		text, html = "", text
+	}
+	resp["text"], resp["html"] = text, html
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func looksLikeHTML(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(l, "<") && (strings.Contains(l, "</") || strings.Contains(l, "<br") || strings.Contains(l, "<img"))
 }
 
 // RetryMessageHandler reschedules delivery for failed/deferred recipients
