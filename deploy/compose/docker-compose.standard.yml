@@ -12,8 +12,11 @@ services:
     restart: always
     ports:
       - "${MVX_APP_PORT:-8080}:8080"
-      - "25:25"     # Inbound MX: bounces (bounce.<domain>), complaints, inbound routes
-      - "587:587"   # Authenticated SMTP submission
+      # Inbound MX (bounces, complaints, DMARC reports, inbound routes) and authenticated submission.
+      # MVX_SMTP_BIND_ADDR publishes them on one address only, e.g. the server's IP when a local
+      # Postfix already holds 127.0.0.1:25.
+      - "${MVX_SMTP_BIND_ADDR:-0.0.0.0}:25:25"
+      - "${MVX_SMTP_BIND_ADDR:-0.0.0.0}:587:587"
     env_file:
       - path: ../../.env
         required: false
