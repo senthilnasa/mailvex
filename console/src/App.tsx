@@ -45,6 +45,7 @@ import {
   Bell
 } from 'lucide-react'
 import { ExportMenu } from './components/ExportMenu'
+import { MessageInspector } from './components/MessageInspector'
 import { DataTableCard } from './components/DataTableCard'
 import { notify, confirmDialog, promptDialog } from './components/Feedback'
 import { DomainDNSTools } from './components/DomainDNSTools'
@@ -643,9 +644,6 @@ export default function App() {
   // Phase 4: Messages & Inspector state
   const [messagesList, setMessagesList] = useState<MessageItem[]>([])
   const [selectedMessage, setSelectedMessage] = useState<any | null>(null)
-  const [selectedMsgRecipients, setSelectedMsgRecipients] = useState<any[]>([])
-  const [selectedMsgEvents, setSelectedMsgEvents] = useState<any[]>([])
-  const [selectedMsgBody, setSelectedMsgBody] = useState<string>('')
   const [inspectorOpen, setInspectorOpen] = useState(false)
 
   // Phase 4: Templates state
@@ -2470,36 +2468,10 @@ export default function App() {
     } catch {}
   }
 
-  const handleInspectMessage = async (msg: MessageItem) => {
+  const handleInspectMessage = (msg: MessageItem) => {
     if (!activeTenant || !user) return
     setSelectedMessage(msg)
-    setSelectedMsgBody('')
     setInspectorOpen(true)
-    try {
-      const resMsg = await fetch(`/v1/messages/${msg.id}`, {
-        headers: { 'X-Tenant-ID': activeTenant.id },
-      })
-      const dataMsg = await resMsg.json()
-      if (resMsg.ok) {
-        setSelectedMsgRecipients(dataMsg.recipients || [])
-      }
-
-      const resEvts = await fetch(`/v1/messages/${msg.id}/events`, {
-        headers: { 'X-Tenant-ID': activeTenant.id },
-      })
-      const dataEvts = await resEvts.json()
-      if (resEvts.ok) {
-        setSelectedMsgEvents(dataEvts.data || [])
-      }
-
-      const resBody = await fetch(`/v1/messages/${msg.id}/body`, {
-        headers: { 'X-Tenant-ID': activeTenant.id },
-      })
-      const dataBody = await resBody.json()
-      if (resBody.ok) {
-        setSelectedMsgBody(dataBody.body || '')
-      }
-    } catch {}
   }
 
   const handleCreateTemplate = async (e: React.FormEvent) => {
@@ -4705,149 +4677,14 @@ export default function App() {
                 )}
 
                 {/* Message Inspector Modal */}
-                {inspectorOpen && selectedMessage && (
-                  <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-white/80 dark:border-slate-800/80 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
-                      <div className="p-5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
-                        <div>
-                          <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                            <span>Message Inspector</span>
-                            <span className="text-xs px-2 py-0.5 rounded-full font-mono font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
-                              {selectedMessage.status}
-                            </span>
-                          </h3>
-                          <p className="text-xs font-mono text-sky-600 dark:text-sky-400 mt-0.5">{selectedMessage.id}</p>
-                        </div>
-                        <div className="flex items-center space-x-2">
-                          {selectedMessage.status !== 'delivered' && selectedMessage.status !== 'cancelled' && (
-                            <button onClick={() => handleRetryMessage(selectedMessage.id)} className="btn-secondary text-xs px-2.5 py-1.5 flex items-center space-x-1" title="Reschedule delivery retry">
-                              <RefreshCw className="w-3 h-3 text-sky-500" />
-                              <span>Retry Delivery</span>
-                            </button>
-                          )}
-                          {selectedMessage.status !== 'delivered' && selectedMessage.status !== 'cancelled' && (
-                            <button onClick={() => handleCancelMessage(selectedMessage.id)} className="btn-secondary text-xs px-2.5 py-1.5 text-rose-500 hover:text-rose-600 flex items-center space-x-1" title="Cancel queued message">
-                              <Ban className="w-3 h-3 text-rose-500" />
-                              <span>Cancel</span>
-                            </button>
-                          )}
-                          <ExportMenu
-                            filename={`message-inspect-${selectedMessage.id}`}
-                            sheetTitle="Message Details"
-                            label="Export Message"
-                            columns={[
-                              { header: 'Section', key: 'section' },
-                              { header: 'Field / Type', key: 'field' },
-                              { header: 'Value / Details', key: 'value' },
-                              { header: 'Timestamp', key: 'timestamp' },
-                            ]}
-                            data={[
-                              { section: 'Metadata', field: 'Message ID', value: selectedMessage.id, timestamp: selectedMessage.created_at },
-                              { section: 'Metadata', field: 'From Address', value: selectedMessage.from_address, timestamp: selectedMessage.created_at },
-                              { section: 'Metadata', field: 'Subject', value: selectedMessage.subject, timestamp: selectedMessage.created_at },
-                              { section: 'Metadata', field: 'Status', value: selectedMessage.status, timestamp: selectedMessage.created_at },
-                              { section: 'Metadata', field: 'Environment', value: selectedMessage.environment, timestamp: selectedMessage.created_at },
-                              ...selectedMsgRecipients.map((r: any) => ({
-                                section: 'Recipient',
-                                field: `${r.type.toUpperCase()}: ${r.address}`,
-                                value: `Status: ${r.status} | Attempts: ${r.attempts}`,
-                                timestamp: selectedMessage.created_at,
-                              })),
-                              ...selectedMsgEvents.map((e: any) => ({
-                                section: 'Timeline Event',
-                                field: e.type,
-                                value: e.data || '',
-                                timestamp: e.occurred_at,
-                              })),
-                            ]}
-                          />
-                          <button
-                            onClick={() => setInspectorOpen(false)}
-                            className="text-slate-400 hover:text-slate-600 dark:hover:text-white text-xl font-bold p-1 ml-2"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-                      <div className="p-6 overflow-y-auto space-y-6 flex-1">
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 bg-slate-50/70 dark:bg-slate-950/60 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800">
-                          <div>
-                            <span className="block text-xs text-slate-500 dark:text-slate-400 font-medium">From</span>
-                            <span className="text-sm font-semibold text-slate-900 dark:text-slate-200 truncate block">{selectedMessage.from_address}</span>
-                          </div>
-                          <div>
-                            <span className="block text-xs text-slate-500 dark:text-slate-400 font-medium">Subject</span>
-                            <span className="text-sm font-semibold text-slate-900 dark:text-slate-200 truncate block">{selectedMessage.subject}</span>
-                          </div>
-                          <div>
-                            <span className="block text-xs text-slate-500 dark:text-slate-400 font-medium">Status</span>
-                            <span className="text-sm font-bold text-sky-600 dark:text-sky-400 capitalize block">{selectedMessage.status}</span>
-                          </div>
-                          <div>
-                            <span className="block text-xs text-slate-500 dark:text-slate-400 font-medium">Environment</span>
-                            <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 capitalize block">{selectedMessage.environment}</span>
-                          </div>
-                        </div>
-
-                        {/* Recipients */}
-                        <div>
-                          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">Recipients</h4>
-                          <div className="bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200/80 dark:border-slate-800 rounded-xl overflow-hidden">
-                            <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
-                              <thead className="bg-slate-100/80 dark:bg-slate-900 text-slate-500 dark:text-slate-400 font-semibold uppercase">
-                                <tr>
-                                  <th className="p-3">Address</th>
-                                  <th className="p-3">Type</th>
-                                  <th className="p-3">Status</th>
-                                  <th className="p-3">Attempts</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800">
-                                {selectedMsgRecipients.map((r) => (
-                                  <tr key={r.id}>
-                                    <td className="p-3 font-mono text-slate-900 dark:text-slate-200">{r.address}</td>
-                                    <td className="p-3 uppercase">{r.type}</td>
-                                    <td className="p-3 capitalize font-semibold">{r.status}</td>
-                                    <td className="p-3">{r.attempts}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-
-                        {/* Chronological Event History */}
-                        <div>
-                          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">Event Timeline</h4>
-                          <div className="space-y-2">
-                            {selectedMsgEvents.map((e) => (
-                              <div key={e.id} className="text-xs bg-slate-50/70 dark:bg-slate-950/50 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-                                <div className="flex items-center space-x-2">
-                                  <span className="w-2 h-2 rounded-full bg-sky-500"></span>
-                                  <span className="font-semibold text-sky-600 dark:text-sky-400">{e.type}</span>
-                                  <span className="text-slate-600 dark:text-slate-400">{e.data}</span>
-                                </div>
-                                <span className="text-slate-400 font-mono text-[11px]">
-                                  {new Date(e.occurred_at).toLocaleTimeString()}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Sandboxed Body HTML Preview (§23.3) */}
-                        <div>
-                          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">Message Body Preview (Sandboxed)</h4>
-                          <iframe
-                            sandbox=""
-                            srcDoc={selectedMsgBody}
-                            className="w-full h-64 bg-white rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-inner"
-                            title="Message Content Preview"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                {inspectorOpen && selectedMessage && activeTenant && (
+                  <MessageInspector
+                    message={selectedMessage}
+                    tenantId={activeTenant.id}
+                    onClose={() => setInspectorOpen(false)}
+                    onRetry={handleRetryMessage}
+                    onCancel={handleCancelMessage}
+                  />
                 )}
               </div>
             )}

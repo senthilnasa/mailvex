@@ -497,6 +497,32 @@ func TestTemplateRenderingInEmailSend(t *testing.T) {
 	if wBody.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK reading message body, got %d: %s", wBody.Code, wBody.Body.String())
 	}
+	// The inspector gets the body decoded, not only the MIME source.
+	var bodyResp struct {
+		Body    string `json:"body"`
+		HTML    string `json:"html"`
+		Text    string `json:"text"`
+		Headers []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"headers"`
+	}
+	_ = json.Unmarshal(wBody.Body.Bytes(), &bodyResp)
+	if bodyResp.Body == "" || (bodyResp.HTML == "" && bodyResp.Text == "") {
+		t.Fatalf("body endpoint should return the source and a decoded body: %s", wBody.Body.String())
+	}
+	if strings.Contains(bodyResp.HTML+bodyResp.Text, "Content-Transfer-Encoding") {
+		t.Fatalf("decoded body still holds MIME structure: %q", bodyResp.HTML+bodyResp.Text)
+	}
+	hasSubject := false
+	for _, h := range bodyResp.Headers {
+		if h.Name == "Subject" && h.Value == expectedSubject {
+			hasSubject = true
+		}
+	}
+	if !hasSubject {
+		t.Fatalf("decoded Subject header missing: %+v", bodyResp.Headers)
+	}
 }
 
 func TestBatchSendingEndpoint(t *testing.T) {
