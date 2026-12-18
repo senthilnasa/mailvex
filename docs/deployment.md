@@ -337,18 +337,52 @@ server {
 
 ## 8. Smart-Host Relay Configuration (ISP Port 25 Bypass)
 
-Many residential and cloud providers (e.g. AWS EC2, DigitalOcean, Hetzner, residential ISPs) block outbound TCP port 25 to prevent spam. 
+Send through a relay instead of straight to recipients' mail servers when this server cannot send
+directly:
 
-Mailvex has native **Smart-Host Relay** support to route outbound messages via port `587` through Google Workspace, Amazon SES, SendGrid, Mailgun, or Brevo:
+* the provider blocks outbound port 25 (deferrals with `dial tcp ...:25: i/o timeout`), or
+* the sending IP has no reverse DNS (PTR) that resolves back to it. Gmail then defers mail with
+  `421 4.7.23 ... does not have a PTR record`. The lasting fix is a PTR from your ISP; a relay
+  delivers in the meantime.
 
-1. Open the Mailvex Console &rarr; **Relays & Smart Hosts** &rarr; **Add Relay**.
-2. Fill in your provider details:
-   * **Host:** `smtp-relay.gmail.com` or `email-smtp.us-east-1.amazonaws.com`
-   * **Port:** `587`
-   * **TLS Mode:** `STARTTLS`
-   * **Username:** `your-smtp-username`
-   * **Password:** `your-smtp-password`
-3. Toggle **Active**. Mailvex will immediately route outbound email via the smart host with zero code changes.
+Set the relay in `.env` and recreate the API container. Every outbound message then goes through
+it:
+
+```bash
+MVX_RELAY_HOST=smtp-relay.gmail.com   # empty = deliver directly (default)
+MVX_RELAY_PORT=587                    # default 587; 465 with MVX_RELAY_TLS=tls
+MVX_RELAY_TLS=starttls                # starttls (default) | tls | none (trusted LAN only)
+MVX_RELAY_USERNAME=                   # empty for a relay that admits this server by IP
+MVX_RELAY_PASSWORD=
+```
+
+```bash
+docker compose --env-file .env -f deploy/compose/docker-compose.standard.yml up -d api
+docker compose --env-file .env -f deploy/compose/docker-compose.standard.yml logs api | grep relay
+# "outbound mail goes through a relay" confirms it
+```
+
+* **TLS is required.** With `starttls`, a relay that does not offer STARTTLS, or whose certificate
+  does not verify, gets nothing: the message is deferred and retried. A username with
+  `MVX_RELAY_TLS=none` is refused at startup.
+* Mailvex greets the relay with `MVX_SMTP_HOSTNAME`, keeps the bounce (VERP) return path and
+  DKIM-signs each message with the sending domain, so DKIM, and with it DMARC, still pass.
+* Add the relay's SPF to your sending domains, e.g. `include:_spf.google.com`.
+
+#### Google Workspace SMTP relay (no password)
+
+1. Admin console &rarr; **Apps &rarr; Google Workspace &rarr; Gmail &rarr; Routing &rarr; SMTP relay service** &rarr; **Configure**.
+2. **Allowed senders:** *Any addresses*, unless every sending domain is a Workspace domain or alias.
+3. **Authentication:** *Only accept mail from the specified IP addresses* &rarr; this server's public egress IP.
+4. **Encryption:** *Require TLS encryption*. Save; it can take up to an hour to apply.
+5. In `.env`: `MVX_RELAY_HOST=smtp-relay.gmail.com`, port `587`, TLS `starttls`, no username.
+   `MVX_SMTP_HOSTNAME` must be a name under one of your Workspace domains: Google uses the
+   greeting to find your account.
+
+#### Providers with a login (Amazon SES, SendGrid, Mailgun, Brevo, ZeptoMail)
+
+Set `MVX_RELAY_HOST`, `MVX_RELAY_PORT=587`, and the SMTP credentials the provider issues in
+`MVX_RELAY_USERNAME` / `MVX_RELAY_PASSWORD`. Verify each sending domain with the provider first.
 
 ---
 
@@ -416,6 +450,12 @@ ports:
 
 ### Q: My emails are deferred with "connection failed: dial tcp ...:25: i/o timeout".
 **A:** Your cloud provider or ISP has blocked outbound port 25. Configure a **Smart-Host Relay** on port 587 (Section 8) to bypass the ISP block.
+
+### Q: Gmail defers mail with "421 4.7.23 ... does not have a PTR record".
+**A:** The IP your mail leaves from has no reverse DNS, or it does not resolve back to that IP. Ask the
+ISP that owns the IP to set a PTR to a host name whose A record is that IP (for example
+`mailout.example.com`). Until it is in place, send through a relay (Section 8). Deferred mail is retried
+for up to 72 hours.
 
 ### Q: How do I test email sending without external deliverability?
 **A:** Generate an API Key with `environment: test` (prefix `mvx_test_...`). Messages sent with test keys are captured in the in-memory development sink at `GET /v1/messages/development` without generating external network traffic.

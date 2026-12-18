@@ -86,6 +86,11 @@ func main() {
 	rules, _ := repo.ListBounceRules(context.Background())
 	classifier := worker.NewClassifier(rules)
 
+	smartHost, smartHostPass, err := worker.SmartHostFromEnv(os.Getenv)
+	if err != nil {
+		appLogger.Error("invalid relay settings", "error", err)
+		os.Exit(1)
+	}
 	workerCfg := worker.WorkerConfig{
 		NodeID:          "api-node-1",
 		PlatformHost:    cfg.SMTPHostname,
@@ -95,6 +100,11 @@ func main() {
 		TrackingBaseURL: cfg.TrackingURL,
 
 		CustomTrackingDomains: cfg.TrackingCustomDomains,
+		SmartHost:             smartHost,
+		SmartHostPassword:     smartHostPass,
+	}
+	if smartHost != nil {
+		appLogger.Info("outbound mail goes through a relay", "host", smartHost.Host, "port", smartHost.Port, "tls", smartHost.TLSMode)
 	}
 	deliveryWorker := worker.NewDeliveryWorker(repo, server.Storage(), router, resolver, classifier, workerCfg)
 	deliveryWorker.SetEncryption(enc)

@@ -297,9 +297,22 @@ func (r *RelayTransport) Deliver(ctx context.Context, req *DeliveryRequest) (*De
 	}
 	targetAddr := fmt.Sprintf("%s:%d", relay.Host, port)
 
+	tlsMode := strings.ToLower(strings.TrimSpace(relay.TLSMode))
+	if tlsMode == "" {
+		tlsMode = "starttls"
+	}
+	tlsCfg := &tls.Config{ServerName: relay.Host, MinVersion: tls.VersionTLS12}
+
 	var dialer net.Dialer
 	dialer.Timeout = r.DialTimeout
-	conn, err := dialer.DialContext(ctx, "tcp", targetAddr)
+	var conn net.Conn
+	var err error
+	if tlsMode == "tls" {
+		// Implicit TLS (usually port 465): the whole session is encrypted from the first byte.
+		conn, err = (&tls.Dialer{NetDialer: &dialer, Config: tlsCfg}).DialContext(ctx, "tcp", targetAddr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", targetAddr)
+	}
 	if err != nil {
 		return &DeliveryResponse{
 			Success:      false,
@@ -334,7 +347,13 @@ func (r *RelayTransport) Deliver(ctx context.Context, req *DeliveryRequest) (*De
 	}
 	defer client.Close()
 
-	if err := client.Hello("mailvex.relay"); err != nil {
+	// The greeting name must be a real host name: Google's SMTP relay, for one, identifies the
+	// sending organisation by it when it authenticates by IP address.
+	ehlo := strings.TrimSpace(req.EHLOHostname)
+	if ehlo == "" || ehlo == "localhost" {
+		ehlo = "localhost.localdomain"
+	}
+	if err := client.Hello(ehlo); err != nil {
 		code, enh := parseProtoError(err)
 		return &DeliveryResponse{
 			Success:      false,
@@ -347,10 +366,26 @@ func (r *RelayTransport) Deliver(ctx context.Context, req *DeliveryRequest) (*De
 		}, nil
 	}
 
-	// STARTTLS if configured
-	if relay.TLSMode == "starttls" || relay.TLSMode == "" {
-		if hasTLS, _ := client.Extension("STARTTLS"); hasTLS {
-			_ = client.StartTLS(&tls.Config{ServerName: relay.Host})
+	// STARTTLS is required, not attempted: never send mail or a password to the relay in clear
+	// because the upgrade was missing or failed. Use tls_mode "none" only for a relay on a trusted LAN.
+	if tlsMode == "starttls" {
+		hasTLS, _ := client.Extension("STARTTLS")
+		var tlsErr error
+		if !hasTLS {
+			tlsErr = errors.New("relay does not offer STARTTLS")
+		} else {
+			tlsErr = client.StartTLS(tlsCfg)
+		}
+		if tlsErr != nil {
+			return &DeliveryResponse{
+				Success:      false,
+				SMTPCode:     "451",
+				EnhancedCode: "4.7.5",
+				ResponseText: fmt.Sprintf("relay TLS failed: %v", tlsErr),
+				RemoteIP:     remoteIP,
+				RemoteMX:     relay.Host,
+				Duration:     time.Since(start),
+			}, nil
 		}
 	}
 

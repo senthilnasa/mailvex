@@ -25,6 +25,7 @@ type mockSMTPServer struct {
 	rcptResp string
 	authPass string
 	fromSeen string
+	ehloSeen string
 }
 
 func startMockSMTPServer(t *testing.T, response string) *mockSMTPServer {
@@ -74,6 +75,9 @@ func (s *mockSMTPServer) handleConn(conn net.Conn) {
 		upper := strings.ToUpper(line)
 
 		if strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO") {
+			s.mu.Lock()
+			s.ehloSeen = strings.TrimSpace(line[4:])
+			s.mu.Unlock()
 			_ = tc.Writer.PrintfLine("250-mock.smtp.server")
 			_ = tc.Writer.PrintfLine("250 AUTH PLAIN LOGIN")
 		} else if strings.HasPrefix(upper, "AUTH PLAIN") {
