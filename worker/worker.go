@@ -36,6 +36,12 @@ type WorkerConfig struct {
 	// verified (MVX_TRACKING_CUSTOM_DOMAINS). It needs HTTPS for those names on the server, for
 	// example a proxy issuing certificates on demand (see /internal/tls/ask).
 	CustomTrackingDomains bool
+	// SmartHost, when set, carries all outbound mail that no stored relay claims to this
+	// relay instead of to recipients' MX hosts (MVX_RELAY_*). Use it when the server's IP cannot
+	// send directly, for example while it has no reverse DNS.
+	SmartHost *domain.Relay
+	// SmartHostPassword is the relay password (MVX_RELAY_PASSWORD), kept out of the Relay record.
+	SmartHostPassword string
 }
 
 type DeliveryWorker struct {
@@ -319,7 +325,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 			MessageID:   msg.ID,
 			RecipientID: &rcpt.ID,
 			Type:        "message.suppressed",
-			Data:        fmt.Sprintf(`{"reason":"%s","address":"%s"}`, suppReason, rcpt.Address),
+			Data:        eventJSON(map[string]any{"reason": suppReason, "address": rcpt.Address}),
 			OccurredAt:  time.Now().UTC(),
 			CreatedAt:   time.Now().UTC(),
 		})
@@ -331,6 +337,9 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 	if err != nil {
 		return fmt.Errorf("route selection failed: %w", err)
 	}
+	if route.Transport != "relay" && w.cfg.SmartHost != nil {
+		route = &RouteResult{Transport: "relay", Relay: w.cfg.SmartHost}
+	}
 
 	// 6. Record message.sending event
 	_ = w.repo.AddMessageEvent(ctx, &domain.MessageEvent{
@@ -339,7 +348,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 		MessageID:   msg.ID,
 		RecipientID: &rcpt.ID,
 		Type:        "message.sending",
-		Data:        fmt.Sprintf(`{"transport":"%s","attempt":%d}`, route.Transport, rcpt.Attempts+1),
+		Data:        eventJSON(map[string]any{"transport": route.Transport, "attempt": rcpt.Attempts + 1}),
 		OccurredAt:  time.Now().UTC(),
 		CreatedAt:   time.Now().UTC(),
 	})
@@ -466,7 +475,9 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 
 	if route.Transport == "relay" {
 		delReq.Relay = route.Relay
-		if route.Relay.AuthPassEncrypted != nil {
+		if route.Relay == w.cfg.SmartHost {
+			delReq.RelayAuthPass = w.cfg.SmartHostPassword
+		} else if route.Relay.AuthPassEncrypted != nil {
 			delReq.RelayAuthPass = *route.Relay.AuthPassEncrypted // in production decrypted via KEK
 		}
 		delResp, err = w.relayTransport.Deliver(ctx, delReq)
@@ -594,7 +605,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 				MessageID:   msg.ID,
 				RecipientID: &rcpt.ID,
 				Type:        "message.deferred",
-				Data:        fmt.Sprintf(`{"attempt":%d,"next_attempt_in_seconds":%d,"reason":"%s"}`, attemptNo, int(nextDelay.Seconds()), delResp.ResponseText),
+				Data:        eventJSON(map[string]any{"attempt": attemptNo, "next_attempt_in_seconds": int(nextDelay.Seconds()), "reason": delResp.ResponseText}),
 				OccurredAt:  now,
 				CreatedAt:   now,
 			})
@@ -637,7 +648,7 @@ func (w *DeliveryWorker) ProcessRecipient(ctx context.Context, recipientID strin
 			MessageID:   msg.ID,
 			RecipientID: &rcpt.ID,
 			Type:        "message.failed",
-			Data:        fmt.Sprintf(`{"reason":"%s"}`, delResp.ResponseText),
+			Data:        eventJSON(map[string]any{"reason": delResp.ResponseText}),
 			OccurredAt:  now,
 			CreatedAt:   now,
 		})
@@ -763,4 +774,14 @@ func (w *DeliveryWorker) ProcessOutboxBatch(ctx context.Context, limit int) (int
 	}
 
 	return processed, nil
+}
+
+// eventJSON encodes event data. SMTP replies carry quotes and newlines, so the data must be
+// marshalled rather than formatted into a JSON template.
+func eventJSON(v map[string]any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }

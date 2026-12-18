@@ -40,10 +40,10 @@ func (r *Router) SelectRoute(ctx context.Context, tenantID, streamID, domainID s
 	if err == nil && len(relays) > 0 {
 		for _, rel := range relays {
 			if rel.IsActive {
+				// EHLOHostname stays empty: the worker greets the relay as the platform host.
 				return &RouteResult{
-					Transport:    "relay",
-					EHLOHostname: "mailvex.relay",
-					Relay:        rel,
+					Transport: "relay",
+					Relay:     rel,
 				}, nil
 			}
 		}
