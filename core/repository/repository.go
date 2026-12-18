@@ -28,6 +28,8 @@ var (
 	ErrCrossTenant    = errors.New("cross-tenant access prohibited")
 	ErrUnauthorized   = errors.New("unauthorized action")
 	ErrInvalidInput   = errors.New("invalid input")
+	// ErrMessageExpired: the message passed its expires_at and may no longer be delivered.
+	ErrMessageExpired = errors.New("message expired")
 )
 
 // Repository defines the full data access layer
@@ -148,6 +150,8 @@ type Repository interface {
 	GetMessageEvents(ctx context.Context, tenantID, messageID string) ([]*domain.MessageEvent, error)
 	ListMessagesPaginated(ctx context.Context, tenantID string, filter domain.MessageFilter) ([]*domain.Message, string, bool, error)
 	UpdateMessageStatus(ctx context.Context, tenantID, messageID, status string) error
+	// RequeueMessage makes the message's undelivered recipients due now and returns how many.
+	RequeueMessage(ctx context.Context, tenantID, messageID string) (int, error)
 
 	// Phase 5: Suppressions
 	AddSuppression(ctx context.Context, supp *domain.Suppression) error
@@ -2223,6 +2227,79 @@ func (m *MemoryRepository) GetMessageEvents(ctx context.Context, tenantID, messa
 		return []*domain.MessageEvent{}, nil
 	}
 	return evts, nil
+}
+
+// RequeueMessage queues a message's deferred, queued and failed recipients again with no wait,
+// and gives the message an active outbox item so the worker picks it up on its next pass.
+// Delivered, bounced, suppressed and in-flight recipients are left alone. Retrying a cancelled
+// message resumes it. It returns how many recipients were requeued; 0 changes nothing.
+func (m *MemoryRepository) RequeueMessage(ctx context.Context, tenantID, messageID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	msg, exists := m.messages[messageID]
+	if !exists {
+		return 0, ErrNotFound
+	}
+	if msg.TenantID != tenantID {
+		return 0, ErrCrossTenant
+	}
+	now := time.Now().UTC()
+	if msg.ExpiresAt != nil && now.After(*msg.ExpiresAt) {
+		return 0, ErrMessageExpired
+	}
+
+	requeued := 0
+	for _, r := range m.recipients[messageID] {
+		switch r.Status {
+		case "queued", "deferred", "failed":
+			r.Status = "queued"
+			r.NextAttemptAt = nil
+			requeued++
+		}
+	}
+	if requeued == 0 {
+		return 0, nil
+	}
+	msg.Status = "queued"
+
+	// The worker only scans messages through unpublished outbox items: wake this message's
+	// item, or add one if it was already published (e.g. after retries ran out).
+	var item *domain.OutboxItem
+	for _, it := range m.outboxItems {
+		if it.PublishedAt != nil || it.TenantID != tenantID {
+			continue
+		}
+		var p struct {
+			MessageID string `json:"message_id"`
+		}
+		if json.Unmarshal([]byte(it.Payload), &p) == nil && p.MessageID == messageID {
+			item = it
+			break
+		}
+	}
+	if item == nil {
+		payload, _ := json.Marshal(map[string]any{
+			"message_id": messageID,
+			"tenant_id":  tenantID,
+			"stream_id":  msg.StreamID,
+			"priority":   msg.Priority,
+		})
+		item = &domain.OutboxItem{
+			ID:        crypto.NewULID("out_"),
+			TenantID:  tenantID,
+			Stream:    fmt.Sprintf("mvx:delivery:p%d", msg.Priority),
+			Payload:   string(payload),
+			CreatedAt: now,
+		}
+		m.outboxItems[item.ID] = item
+	}
+	item.AvailableAt = now
+	item.ClaimedBy = nil
+	item.ClaimedAt = nil
+
+	m.markDirtyLocked()
+	return requeued, nil
 }
 
 func (m *MemoryRepository) UpdateMessageStatus(ctx context.Context, tenantID, messageID, status string) error {

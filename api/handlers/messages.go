@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/senthilnasa/mailvex/api/middleware"
 	"github.com/senthilnasa/mailvex/core/auth"
+	"github.com/senthilnasa/mailvex/core/crypto"
 	"github.com/senthilnasa/mailvex/core/domain"
 	mvxmime "github.com/senthilnasa/mailvex/core/mime"
+	"github.com/senthilnasa/mailvex/core/repository"
 )
 
 // ListMessagesHandler lists messages with cursor-based pagination and filters
@@ -204,20 +207,45 @@ func looksLikeHTML(s string) bool {
 	return strings.HasPrefix(l, "<") && (strings.Contains(l, "</") || strings.Contains(l, "<br") || strings.Contains(l, "<img"))
 }
 
-// RetryMessageHandler reschedules delivery for failed/deferred recipients
+// RetryMessageHandler sends a message's undelivered recipients again now: deferred, queued and
+// failed recipients become due immediately instead of waiting for their scheduled retry.
 func (a *API) RetryMessageHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	tenantID, _ := r.Context().Value(middleware.TenantIDKey).(string)
 	id := r.PathValue("id")
 
-	if err := a.repo.UpdateMessageStatus(r.Context(), tenantID, id, "queued"); err != nil {
+	n, err := a.repo.RequeueMessage(r.Context(), tenantID, id)
+	switch {
+	case errors.Is(err, repository.ErrNotFound), errors.Is(err, repository.ErrCrossTenant):
+		http.Error(w, `{"error":{"code":"not_found","message":"Message not found"}}`, http.StatusNotFound)
+		return
+	case errors.Is(err, repository.ErrMessageExpired):
+		http.Error(w, `{"error":{"code":"message_expired","message":"This message has expired and can no longer be sent"}}`, http.StatusConflict)
+		return
+	case err != nil:
 		http.Error(w, `{"error":{"code":"update_failed","message":"Failed to retry message"}}`, http.StatusInternalServerError)
+		return
+	case n == 0:
+		http.Error(w, `{"error":{"code":"nothing_to_retry","message":"Every recipient has already been delivered, bounced or suppressed"}}`, http.StatusConflict)
 		return
 	}
 
+	now := time.Now().UTC()
+	data, _ := json.Marshal(map[string]any{"recipients": n})
+	_ = a.repo.AddMessageEvent(r.Context(), &domain.MessageEvent{
+		ID:         crypto.NewULID(crypto.PrefixEvent),
+		TenantID:   tenantID,
+		MessageID:  id,
+		Type:       "message.retry_requested",
+		Data:       string(data),
+		OccurredAt: now,
+		CreatedAt:  now,
+	})
+
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"id":     id,
-		"status": "queued",
+		"id":       id,
+		"status":   "queued",
+		"requeued": n,
 	})
 }
 

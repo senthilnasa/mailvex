@@ -2281,7 +2281,9 @@ export default function App() {
         headers: { 'X-Tenant-ID': activeTenant.id },
       })
       if (res.ok) {
-        notify.success(`Message ${id} scheduled for retry.`)
+        const data = await res.json().catch(() => ({}))
+        const n = Number(data.requeued) || 0
+        notify.success(n > 0 ? `Sending again now to ${n} recipient${n === 1 ? '' : 's'}.` : `Message ${id} queued again.`)
         loadMessages()
         setInspectorOpen(false)
       } else {
